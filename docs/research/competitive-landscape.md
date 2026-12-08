@@ -279,3 +279,17 @@ Kian should be **an integration-and-coherence project first, and a replacement t
 ## 8. Research limitations
 
 This is a broad first-pass landscape, not a claim to have read every issue, pull request, forum thread, package, benchmark, or user review for every competitor. Public comments are self-selected and frequently describe specific versions, operating systems, and workloads. Vendor documentation is authoritative for intended features but not independent proof of performance. The next research iteration should add version-pinned feature audits, issue/PR sampling, repeatable benchmarks, and interviews with developers shipping production software.
+
+
+### Selected upstream issue-tracker evidence (snapshot: 8 December 2026)
+
+Issue trackers reveal concrete integration and platform edge cases. They should be interpreted as examples of the maintenance burden in complex cross-platform systems, not as evidence that a framework is generally unreliable.
+
+- Tauri's issue tracker shows active OS-specific reports around Linux accessibility trees, Android activity recreation and WebView lifetime, Windows process handling, macOS window lifecycle, WebView IPC, and packaging: https://github.com/tauri-apps/tauri/issues
+- A Tauri feature request asks for custom request headers when loading a URL in a WebView, illustrating how a native shell may need to expose platform-specific network configuration: https://github.com/tauri-apps/tauri/issues/14956
+- Tauri's WebView API documents platform-specific support differences for background throttling and browser accelerator keys: https://github.com/tauri-apps/tauri/blob/dev/packages/api/src/webview.ts
+- Tauri's WebView version documentation explains that Windows, Android, iOS, macOS, and Linux use different system WebView implementations and version lifecycles: https://github.com/tauri-apps/tauri-docs/blob/v2/src/content/docs/reference/webview-versions.md
+- Next.js issue reports demonstrate that cache behavior and server-action serialization can have subtle edge cases across hydration and reloads. Individual reports require reproduction and maintainer triage before being treated as confirmed framework defects: https://github.com/vercel/next.js/issues/96803
+- A Next.js report of duplicate DOM after hydration was auto-closed for an invalid reproduction link, which is a useful reminder that issue titles alone do not establish a confirmed defect: https://github.com/vercel/next.js/issues/98595
+
+**Design lesson for Kian:** expose platform capability differences in the API and docs; test lifecycle transitions, WebView versions, accessibility trees, IME, IPC, and packaging independently; and classify incoming reports by reproduction quality and upstream status.
