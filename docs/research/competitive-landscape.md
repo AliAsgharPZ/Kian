@@ -1,295 +1,384 @@
 # Competitive Landscape: Kian
 
 **Research snapshot:** 8 December 2026  
-**Scope:** Frameworks, runtimes, libraries, toolchains, and platform ecosystems that overlap with Kian's intended capabilities.  
-**Status:** Strategic landscape review, not a benchmark or a claim that every product has been exhaustively audited.
+**Scope:** Application frameworks, languages, UI/rendering, build systems, runtimes, backend/data, native targets, deployment, testing, security, and developer tooling.  
+**Status:** Broad strategic review, not an exhaustive census or a substitute for version-pinned audits and controlled benchmarks.
 
 ## 1. Executive summary
 
-Kian is not competing with one framework. It sits at the intersection of several mature and rapidly changing markets:
+Kian does not face one competitor. Its ambition spans several markets usually served by specialized products. It competes directly with some frameworks, indirectly with complete stacks, and indirectly again with the tools developers already trust.
 
-1. Web UI and application frameworks
-2. Full-stack and server-rendering frameworks
-3. Build tools, compilers, runtimes, and package managers
-4. Backend and API frameworks
-5. Database access and data layers
-6. Desktop application frameworks
-7. Mobile and multi-platform application frameworks
-8. Graphics, rendering, and game engines
-9. CLI/TUI and developer tooling
-10. Embedded and edge execution environments
+**Kian's opportunity is integration quality and predictable cross-platform capability, not a blanket claim of superiority.** A new ecosystem cannot realistically outcompete React's package breadth, Node's compatibility, Cargo's maturity, Flutter's mobile workflow, or Godot's game-production tooling at launch. It can earn adoption by making selected workflows simpler, more coherent, more inspectable, and more reliable.
 
-The market already contains strong specialist products. React has an enormous ecosystem; Vue and Svelte provide approachable component models; Angular offers an integrated enterprise platform; Next.js, Nuxt, and SvelteKit integrate rendering and server workflows; Vite has become a widely adopted build foundation; Node.js, Bun, and Deno compete as JavaScript runtimes. In Rust, Axum and Actix are important server choices, while Dioxus, Leptos, Yew, Slint, Iced, egui, Tauri, and Bevy cover different parts of UI and application development.
+Non-negotiable product constraints:
+- Kian Rust and Kian TypeScript are independent, first-class editions.
+- Either edition must build, test, deploy, and run without installing or invoking the other edition's language toolchain.
+- Shared language-neutral contracts and conformance tests are allowed; runtime/build dependencies between editions are not.
+- APIs may be idiomatic per language while observable behavior remains consistent.
+- Cross-platform claims must be capability-specific: OS, renderer, native APIs, packaging, accessibility, lifecycle, and minimum versions all matter.
+- Modularity must be real: UI, router, server, data, and CLI layers should be independently adoptable.
+- Open source also requires governance, security response, compatibility policy, documentation, and sustainable maintenance.
 
-**The opportunity is not to claim that Kian is faster or better at everything.** The defensible opportunity is a coherent, modular developer experience with two genuinely independent language editions, shared behavioral contracts, consistent tooling philosophy, clear platform capability guarantees, and first-class documentation.
+Kian should be a **modular application-development platform with two independent language editions**, not a new programming language, a single UI framework, or a thin wrapper around one runtime.
 
-The hardest parts to reproduce are not syntax or component APIs. They are ecosystem depth, platform integration, debugging quality, accessibility, compatibility, third-party packages, production deployment, and long-term maintenance.
+Its most defensible promises:
+1. One coherent project lifecycle: create, develop, test, build, inspect, package, deploy.
+2. Independent Rust and TypeScript experiences with measurable behavioral parity.
+3. Explicit execution boundaries and platform capability reporting.
+4. Actionable diagnostics, tested examples, migration guarantees, predictable releases.
+5. A small stable core, optional integrations, and escape hatches to established ecosystems.
+6. Human- and agent-readable documentation backed by executable examples and machine-readable specifications.
 
-## 2. Competitive categories and representative projects
+## 2. Scope and research method
 
-The lists below are intentionally broad. Some entries are direct competitors; others are substitutes, foundations, adjacent technologies, or infrastructure Kian may need to integrate with rather than replace.
+### Relationship types
+- **Direct competitor:** solves substantially the same task or owns a similar layer.
+- **Substitute:** a different approach that can solve the same user problem.
+- **Foundation:** lower-level tool/runtime Kian may build on, integrate with, or compete against.
+- **Adjacent ecosystem:** specialized platform whose capabilities overlap with only part of Kian's scope.
 
-### 2.1 Web UI frameworks
+### Evidence hierarchy
+1. Official documentation, release notes, compatibility tables, specifications, maintainer statements.
+2. Primary developer surveys with published sample sizes and question wording.
+3. Reproducible issue reports, pull requests, technical discussions.
+4. Community discussions as qualitative signals only.
+5. Third-party commentary and benchmarks as leads, not proof.
 
-| Project | Main model / strengths | Trade-offs and strategic implications |
-|---|---|---|
-| React | Huge ecosystem, broad hiring pool, flexible composition, mature tooling | Many architectural choices are external; state/rendering patterns can be difficult to reason about; ecosystem complexity and server/client boundaries add learning cost |
-| Vue | Approachable templates, progressive adoption, integrated reactivity, mature ecosystem | Smaller ecosystem and hiring pool than React; advanced applications still require deliberate state and architecture choices |
-| Angular | Integrated TypeScript platform, DI, router, forms, CLI, strong enterprise conventions | Heavier concepts and framework surface; steeper learning curve and more prescribed architecture |
-| Svelte | Compiler-led component model, concise syntax, low runtime overhead | Smaller ecosystem than React; compiler-specific file syntax can create tooling/editor integration gaps |
-| SolidJS | Fine-grained reactivity, granular updates, JSX familiarity | Smaller ecosystem and fewer ready-made solutions; reactive primitives require a different mental model |
-| Qwik | Resumability and lazy execution focus | More specialized mental model; smaller community and fewer integrations than established leaders |
-| Preact | Small React-compatible alternative | Compatibility and ecosystem edges may require checking; not a full-stack platform by itself |
-| Lit | Standards-oriented Web Components and interoperability | Lower-level than an opinionated application framework; developers assemble routing, data, and app architecture |
-| Ember | Convention and integrated application structure | Smaller mindshare and ecosystem momentum relative to React/Vue/Angular |
-| Alpine.js / HTMX | Lightweight progressive enhancement and server-driven interactivity | Not a replacement for a rich client application runtime in every use case |
+Do not infer quality from GitHub stars, marketing claims, a single benchmark, or one viral complaint. Benchmarks must disclose hardware, versions, configuration, workload, warm/cold state, and measurement method.
 
-**Kian implication:** avoid designing a single UI paradigm as the only way to build. Separate component authoring, reactivity, rendering, routing, and platform adapters. Define a stable component contract while allowing each language edition to expose idiomatic syntax.
+### Freshness
+This snapshot is dated **8 December 2026**. The State of JavaScript 2026 results are scheduled for 10 December 2026, so this report uses the published 2025 edition rather than treating future results as available: https://stateofjs.com/en-US. Stack Overflow Developer Survey 2026 and the 2025 State of Rust survey results published in March 2026 are available. Survey populations differ and must not be compared as one controlled sample.
 
-### 2.2 Full-stack, SSR, and meta-frameworks
+## 3. Market map
 
-| Project | Strengths | Trade-offs / gaps Kian should study |
-|---|---|---|
-| Next.js | React ecosystem, SSR/SSG/streaming, server components/actions, integrated conventions | Server/client boundaries, caching semantics, deployment assumptions, and frequent architectural learning costs are recurring discussion topics |
-| Nuxt | Vue integration, file routing, auto-imports, Nitro portability, hybrid rendering | Vue-specific; module compatibility and major-version migration need attention |
-| SvelteKit | Close integration with Svelte, adapters, SSR and static generation | Smaller ecosystem; framework and compiler-specific conventions |
-| React Router Framework Mode / Remix lineage | Web-standard request/response model, nested routing, loaders/actions | Product direction and naming have evolved; users must track framework/router integration changes |
-| TanStack Start | Type-oriented full-stack React, router/data integration | Younger ecosystem; maturity, hosting adapters, and long-term API stability need verification |
-| Astro | Content-first architecture, islands, low client JavaScript by default, framework interoperability | Not designed to be the default architecture for every highly interactive application |
-| Qwik City | Integrated routing and resumability | Specialized model and smaller ecosystem |
-| Analog | Angular-oriented full-stack framework | Smaller adoption than Next/Nuxt; Angular-specific |
-| RedwoodJS | Opinionated full-stack conventions | More constrained architecture and smaller ecosystem |
-| Fresh | Deno-oriented, island-based approach | Runtime and ecosystem assumptions may be limiting for teams centered on Node tooling |
-
-**Key market pattern:** a full-stack framework can reduce setup and integration work, but it can also couple routing, rendering, data fetching, deployment, and hosting assumptions. Kian should make integrated workflows convenient without making the layers inseparable.
-
-### 2.3 Build tools, compilers, runtimes, package managers
-
-| Area | Projects to evaluate | Strengths | Common trade-offs |
+| Domain | Representative projects | What they solve | Relationship |
 |---|---|---|---|
-| JS/TS bundling and dev server | Vite, webpack, Rspack, Rollup, esbuild, Parcel, Turbopack, Rsbuild | Mature plugin ecosystems, fast development feedback, optimized production builds | Different plugin APIs, config models, edge cases, and dev/prod differences |
-| JS/TS transforms | SWC, Babel, TypeScript compiler, Oxc | Fast transforms, broad syntax support, type checking or transformation flexibility | A transform is not automatically a type checker; compatibility and source-map behavior matter |
-| JS runtimes | Node.js, Bun, Deno | Huge package compatibility (Node), integrated speed-focused tooling (Bun), permission/security model and web APIs (Deno) | Runtime compatibility, native module support, operational differences, and uneven ecosystem support |
-| Package managers | npm, pnpm, Yarn, Bun | Distribution, dependency resolution, workspaces, caching | Lockfile differences, dependency lifecycle scripts, workspace and peer-dependency complexity |
-| Rust build ecosystem | Cargo, rustc, rust-analyzer, Clippy, rustfmt | Integrated compiler/package/test/documentation workflow | Compile times, target-specific toolchains, dependency feature complexity |
-| Rust compiler/runtime foundations | LLVM, Cranelift, Wasmtime, wasm-bindgen, wasm-tools | Native and WebAssembly compilation/execution foundations | Not a turnkey app framework; portability and host API access require explicit design |
+| Web UI | React, Vue, Angular, Svelte, Solid, Qwik, Preact, Lit, Ember, Alpine, HTMX | Components, state, rendering, browser interaction | Direct/substitute |
+| Full-stack web | Next.js, Nuxt, SvelteKit, React Router/Remix, TanStack Start, Astro, Qwik City, Fresh, Analog, Redwood | Routing, SSR, data loading, actions, adapters | Direct |
+| Build/compile | Vite, webpack, Rspack, Rollup, esbuild, SWC, Babel, Oxc, Turbopack, Rolldown, Parcel | Transform, bundle, dev server, optimize, source maps | Foundation/direct |
+| Runtimes | Node.js, Bun, Deno, browser engines, Wasmtime, Wasmer | Execute JS/TS, native code, Wasm | Foundation/substitute |
+| Package systems | npm, pnpm, Yarn, Bun, Cargo | Resolve, lock, cache, publish, workspaces | Foundation/direct |
+| Type systems/languages | TypeScript, Rust, JavaScript, WebAssembly component model | Static guarantees, compilation, interop | Foundational |
+| TS backend | Express, Fastify, NestJS, Hono, Elysia, AdonisJS, tRPC, GraphQL | HTTP, middleware, validation, APIs | Direct |
+| Rust backend | Axum, Actix Web, Rocket, Poem, Salvo, Warp, Tokio | HTTP, async services, middleware | Direct |
+| Data | Prisma, Drizzle, TypeORM, MikroORM, Kysely, SQLx, Diesel, SeaORM | Query, schema, migration, mapping | Direct/integration |
+| Desktop | Electron, Tauri, Wails, Neutralino, Flutter, Dioxus, Slint, Iced, egui, GPUI, GTK, Qt | Windowing, rendering, native bridge, packaging | Direct/adjacent |
+| Mobile | SwiftUI/UIKit, Jetpack Compose, React Native, Expo, Flutter, Kotlin Multiplatform, Capacitor | Lifecycle, UI, device APIs, distribution | Direct/substitute |
+| Graphics/games | wgpu, WebGPU, Three.js, Babylon.js, PixiJS, Bevy, Fyrox, Godot, Unity, Unreal | GPU, 2D/3D, scene, assets, physics, editor | Adjacent/integration |
+| CLI/TUI | clap, ratatui, Commander, oclif, Ink, yargs | Terminal apps and project tools | Direct |
+| Edge/serverless | Cloudflare Workers, Deno Deploy, Lambda, Vercel Functions, Fastly Compute, Spin | Constrained deployment/runtime APIs | Integration target |
+| Embedded/IoT | embedded-hal, Embassy, esp-hal, probe-rs, Zephyr, Slint | Firmware, hardware interfaces, constrained UI | Long-term/Rust-biased |
+| Quality/security | Vitest, Jest, Playwright, WebdriverIO, Criterion, cargo-fuzz, OWASP tooling, SAST/DAST | Test, profile, fuzz, audit | Required layer |
 
-**Kian implication:** build tools are a product in their own right. A Kian CLI should expose stable high-level commands while the underlying compiler, bundler, and target adapters remain replaceable where practical. Do not promise to replace Cargo or the entire JavaScript toolchain before proving a measurable advantage.
+## 4. Web UI frameworks
 
-### 2.4 TypeScript backend and API frameworks
+### React
+**Strengths:** ecosystem gravity, broad hiring pool, flexible composition, mature integrations and community knowledge.  
+**Trade-offs:** flexibility transfers choices about state, routing, forms, data, and styling to teams. Effects, state ownership, server/client boundaries, and ecosystem conventions require careful understanding.  
+**Kian lesson:** ship a coherent default stack with modular escape hatches; make state, lifecycle, side effects, and execution boundaries inspectable.
 
-| Project | Strengths | Trade-offs |
-|---|---|---|
-| Express | Familiar, minimal, enormous middleware ecosystem | Minimal built-in structure; teams assemble validation, typing, auth, and architecture |
-| Fastify | Performance focus, schema-driven validation/serialization, plugin architecture | More concepts than Express; ecosystem choices still required |
-| NestJS | Integrated DI, modules, decorators, testing conventions, enterprise structure | More abstraction and boilerplate; decorator/metadata conventions |
-| Hono | Small, web-standard-oriented, multi-runtime support | Smaller ecosystem than Express; runtime-specific capabilities still vary |
-| Elysia | Type inference and ergonomic APIs, Bun-oriented performance | Runtime assumptions and compatibility must be checked |
-| AdonisJS | Integrated batteries-included TypeScript backend | Opinionated and more monolithic than a minimal library stack |
-| tRPC | End-to-end TypeScript API types | Strongest when both ends are TypeScript; less suitable as a language-neutral public contract |
-| GraphQL / Apollo / Yoga | Flexible typed data APIs and ecosystem | Schema, caching, authorization, and operational complexity |
+### Vue
+**Strengths:** approachable templates, progressive adoption, integrated reactivity, single-file components, strong docs, Nuxt ecosystem.  
+**Trade-offs:** smaller ecosystem/hiring pool than React; advanced applications still need architecture choices; compiler/editor integration is important.  
+**Kian lesson:** optimize onboarding, readable component authoring, incremental adoption, and language-server quality.
 
-### 2.5 Rust backend, networking, and data frameworks
+### Angular
+**Strengths:** integrated TypeScript platform: CLI, router, forms, DI, testing conventions, enterprise patterns.  
+**Trade-offs:** broad framework surface, prescribed architecture, steeper learning curve for small apps.  
+**Kian lesson:** learn from coherent conventions and first-party tooling, but keep the minimal path small and enterprise patterns optional.
 
-| Area | Projects | Strengths | Trade-offs |
+### Svelte / SvelteKit
+**Strengths:** compiler-led concise component model, integrated reactivity, routing, loading, actions, SSR, adapters.  
+**Trade-offs:** smaller package ecosystem than React; specialized syntax requires excellent editor, source-map, and compiler-aware debugging support.  
+**Kian lesson:** syntax ergonomics must be matched by diagnostics, IDE support, and stable component contracts.
+
+### SolidJS
+**Strengths:** fine-grained reactivity and targeted DOM updates; useful signal/reactivity model.  
+**Trade-offs:** smaller ecosystem; ownership and reactive primitives require a distinct mental model.  
+**Kian lesson:** study signals and explicit dependency tracking; benchmark full applications, not only microbenchmarks.
+
+### Qwik
+**Strengths:** resumability and lazy execution aim to reduce startup and hydration work.  
+**Trade-offs:** serialization and execution constraints make the model more specialized.  
+**Kian lesson:** startup optimization is useful only when execution remains inspectable and debuggable.
+
+### Other UI approaches
+- **Preact:** compact React-compatible option; study runtime size and compatibility strategy.
+- **Lit:** standards-oriented Web Components; study interoperability and framework-neutral distribution.
+- **Alpine.js:** lightweight enhancement for server-rendered pages.
+- **HTMX:** server-driven interaction through HTML attributes and HTTP; shows that many pages do not need a large client runtime.
+- **Ember:** integrated conventions and long-term application structure; study stability and migration policy.
+
+**Design implication:** separate component authoring, reactivity, rendering, routing, and platform adapters. Do not make one UI paradigm mandatory for every target.
+
+## 5. Full-stack and meta-frameworks
+
+| Project | Strength | Trade-off / risk | Kian lesson |
 |---|---|---|---|
-| HTTP servers | Axum, Actix Web, Rocket, Poem, Salvo, Warp | Async performance, type safety, middleware/extractor models | API styles and maturity differ; integration choices remain fragmented |
-| Async runtime | Tokio, async-std, smol | Concurrency and async I/O foundations | Runtime ecosystem selection affects libraries and integration |
-| Database access | SQLx, Diesel, SeaORM, SurrealDB SDKs, tokio-postgres | Compile-time query checks, ORM abstractions, SQL control | Build complexity, query abstraction learning curves, migration and dynamic-query trade-offs |
-| Serialization/validation | Serde, validator, garde, schemars | Strong Rust ecosystem foundations | Not one integrated end-to-end data contract by default |
-| API documentation | utoipa, aide, paperclip | OpenAPI generation and integration | Coverage and ergonomics vary across frameworks |
+| Next.js | React SSR, streaming, server components/actions, integrated conventions | Cache and server/client boundaries; host-sensitive deployment | Explicit execution model and inspectable cache |
+| Nuxt | Vue, file routing, Nitro, hybrid rendering | Vue-specific conventions and module/version compatibility | Convenient defaults, transparent generated structure |
+| SvelteKit | Svelte integration, SSR, adapters, form actions | Smaller ecosystem, compiler-specific tooling | Portable adapters and explicit server actions |
+| React Router / Remix lineage | Nested routing and web-standard request/response | Framework lineage and modes have evolved | Web primitives and clear migration path |
+| TanStack Start | Typed full-stack React and data/router integration | Younger ecosystem; maturity varies by release | Type-safe APIs without hiding runtime semantics |
+| Astro | Content-first, islands, selective hydration | Not ideal as universal architecture for highly interactive apps | Allow zero/low-client-JS apps |
+| Qwik City | Routing integrated with resumability | Specialized model and smaller ecosystem | Optimize loading with transparent constraints |
+| Fresh | Deno-oriented islands and server rendering | Runtime-specific assumptions | First-class runtime adapters |
+| Analog | Angular-oriented full-stack development | Smaller adoption than leaders | Integrate without discarding framework conventions |
+| RedwoodJS | Opinionated full-stack conventions | Strong assumptions and smaller ecosystem | Offer batteries-included presets without locking core |
 
-**Kian implication:** a first-party API should not hide HTTP, SQL, transactions, or async execution behind magic. Offer a coherent high-level path and keep an escape hatch to native ecosystem libraries.
+**Market lesson:** integration reduces setup but can couple routing, rendering, data fetching, deployment, and hosting. Kian should offer a batteries-included profile while keeping layers independently usable.
 
-### 2.6 Desktop frameworks
+## 6. Build tools, compilers, runtimes, package managers
 
-| Project | Architecture | Strengths | Trade-offs |
+### Bundlers and dev servers
+- **Vite:** fast feedback and plugin ecosystem; build foundation, not complete application platform.
+- **webpack:** mature and configurable with large legacy ecosystem; configuration/loaders can be complex.
+- **Rspack:** Rust-based bundler emphasizing webpack compatibility and performance; compatibility is central.
+- **Rollup:** strong library bundling and output control.
+- **esbuild:** fast Go-based transform/bundle foundation; not a universal replacement for every plugin workflow.
+- **Turbopack:** Rust bundler integrated with Next.js; assess within actual supported integration.
+- **Rolldown:** Rust bundler aligned with Rollup/Vite ecosystems; pin version and compatibility.
+- **Parcel / Rsbuild:** alternative integrated build experiences; study defaults and framework integration.
+
+### Transforms and compilers
+- **TypeScript compiler:** canonical TypeScript type checker and compiler services; type checking is not the same as transpilation.
+- **SWC / Babel:** transformation ecosystems with plugin and compatibility trade-offs.
+- **Oxc:** Rust-based JS/TS tooling suite for parsing, linting, formatting, and transformation.
+- **rustc:** Rust compiler and language semantics.
+- **LLVM / Cranelift:** code-generation backends, not application frameworks.
+- **Wasm tools:** wasm-bindgen, wasm-tools, Wasmtime, and component-model tooling address different compilation, binding, and execution layers.
+
+**Kian lesson:** define a stable CLI/build graph. Select implementations based on compatibility, diagnostics, source maps, plugin contracts, and reproducibility—not language hype. A Rust implementation is not automatically better or faster for every workload.
+
+### Runtimes
+- **Node.js:** broadest default compatibility target for JS ecosystem and production operations.
+- **Bun:** integrated runtime, package manager, test runner, bundler; convenience and speed must be weighed against exact workload compatibility.
+- **Deno:** web APIs, permissions, integrated tooling, security-conscious defaults; Node/npm compatibility matters.
+- **Browser engines:** constrained by browser security, versions, and user agents.
+- **Wasmtime / Wasmer / Spin:** Wasm execution and component-oriented deployment; host APIs and component maturity differ.
+
+**Kian lesson:** do not require a proprietary runtime for Kian TypeScript. Define supported Node versions first, then optional Bun/Deno adapters. For Rust, use Cargo/rustc by default unless Kian proves a measurable reason to wrap or replace them.
+
+### Package management
+npm, pnpm, Yarn, Bun, and Cargo differ in lockfiles, workspaces, caching, registries, lifecycle scripts, and supply-chain behavior. Kian must define deterministic lockfile semantics, monorepos, dependency provenance, integrity, optional dependencies, lifecycle script policy, registry mirrors, offline cache, vulnerability/license metadata, and reproducible builds.
+
+Do not create a new package manager merely for branding. Prove a concrete unmet requirement first.
+
+## 7. Backend, networking, APIs
+
+### TypeScript / JavaScript
+- **Express:** familiar, minimal, huge middleware ecosystem; architecture is assembled by the team.
+- **Fastify:** schema-aware validation/serialization and plugins; more concepts.
+- **NestJS:** modules, DI, guards, pipes, decorators, tests, enterprise conventions; more abstraction and boilerplate.
+- **Hono:** small, web-standard Request/Response APIs and multi-runtime orientation; intentionally leaves application choices open.
+- **Elysia:** type inference and ergonomic APIs, strongly associated with Bun; test runtime assumptions.
+- **AdonisJS:** batteries-included and convention-driven; opinionated.
+- **tRPC:** end-to-end TS types; strongest TS-to-TS, not a language-neutral contract.
+- **GraphQL (Apollo, Yoga, Mercurius):** flexible schema APIs; query complexity, caching, auth, and observability need governance.
+- **gRPC / Connect:** typed service contracts and streaming; transport/browser constraints matter.
+
+### Rust
+- **Axum:** composable routing, extractors, Tower, Tokio; server foundation, not complete platform.
+- **Actix Web:** mature async framework and middleware; benchmarks depend on workload/configuration.
+- **Rocket:** ergonomic routing; evaluate version-specific async and ecosystem constraints.
+- **Poem / Salvo / Warp:** alternative server/middleware models; compare maintenance, integrations, ergonomics.
+- **Tokio:** async runtime foundation; influences library compatibility and scheduling.
+- **async-std / smol:** alternative async approaches; ecosystem compatibility matters.
+
+**Kian lesson:** keep HTTP semantics, cancellation, timeouts, streaming, WebSockets, background jobs, and error mapping explicit. Offer ergonomic handlers without hiding protocol behavior.
+
+## 8. Database, ORM, data access
+
+| Technology | Ecosystem | Strength | Trade-off |
 |---|---|---|---|
-| Electron | Bundled Chromium + Node.js | Consistent rendering engine, mature APIs, broad ecosystem, predictable web stack | Larger application footprint and bundled runtime; security requires disciplined isolation |
-| Tauri | System WebView + native Rust core | Small distribution footprint, Rust integration, capability permissions | WebView behavior differs by OS; platform APIs and plugins need verification |
-| Wails | Web frontend + Go backend | Simple Go integration and web UI reuse | Go-centric; smaller ecosystem than Electron |
-| Neutralinojs | Lightweight native shell + web UI | Small footprint and simple setup | Less extensive native ecosystem and capability coverage |
-| Flutter | Dart + its own rendering/widget system | Consistent UI, strong mobile tooling, desktop support | Dart ecosystem; platform channels/plugins and platform-specific APIs still matter |
-| Dioxus Desktop | Rust components with WebView or experimental native renderers | Rust-first component model and broad target ambitions | Rendering modes and maturity differ; verify each platform and renderer |
-| Slint | Declarative UI language with native/embedded focus | Native rendering, embedded reach, stable product direction | Separate UI language and licensing/feature distinctions need review |
-| Iced | Elm-inspired retained UI | Structured state/update model | API maturity, platform coverage, and widget ecosystem require checking |
-| egui | Immediate-mode Rust GUI | Fast to prototype tools and debug UIs | Different interaction model; custom complex widgets can be demanding |
-| GPUI | GPU-rendered Rust UI | High-performance editor-oriented UI foundations | Closely associated with Zed and pre-1.0 API evolution |
-| GTK / Qt bindings | Native toolkit integrations | Mature native widgets and accessibility | Platform integration, distribution, and language binding costs |
+| Prisma | TypeScript | Schema-first ORM and generated client | Generated abstractions, migrations, adapter/runtime details |
+| Drizzle | TypeScript | SQL-like typed query builder and schema | Requires SQL knowledge; dialect differences |
+| TypeORM | TypeScript | Entity/decorator ORM and familiarity | Metadata/decorator complexity |
+| MikroORM | TypeScript | Data mapper/unit-of-work | More concepts and configuration |
+| Kysely | TypeScript | Typed SQL query builder | Not batteries-included ORM |
+| Sequelize | JS/TS | Mature ecosystem | Older design trade-offs and type ergonomics |
+| SQLx | Rust | SQL-first async; optional compile-time checked queries | Query metadata/setup and dynamic query trade-offs |
+| Diesel | Rust | Strong typed query builder/ORM | Type-heavy learning curve and compile-time cost |
+| SeaORM | Rust | Async ORM and entity workflow | Abstraction and generated-entity workflow |
+| tokio-postgres | Rust | Direct PostgreSQL client | More application responsibilities |
+| Database-specific SDKs | Multi-language | Native database capabilities | Vendor-specific semantics and portability limits |
 
-**Kian implication:** do not assume one renderer is best for every target. Define rendering backends and platform capabilities separately. System WebView, bundled browser, native widgets, and custom GPU rendering are different product decisions.
+**Kian lesson:** offer raw SQL, typed query builder, and optional ORM. Keep transactions, isolation, migrations, pools, retries, and schema evolution visible. Do not claim portability without dialect-specific tests.
 
-### 2.7 Mobile and multi-platform
+## 9. Desktop, mobile, native platforms
 
-| Project | Strengths | Trade-offs |
+### Desktop
+- **Electron:** bundled Chromium/Node, consistent rendering and mature ecosystem; larger footprint and security responsibilities.
+- **Tauri:** system WebView and native Rust core with capability permissions; smaller distribution possible, but WebViews differ by OS.
+- **Wails:** web UI with Go backend; useful for Go teams, not native to Rust/TS editions.
+- **Neutralinojs:** lightweight web shell; smaller native capability ecosystem.
+- **Flutter desktop:** consistent rendering and shared code; desktop maturity and plugins vary.
+- **Dioxus Desktop:** Rust component model and multiple rendering directions; test each renderer/target separately.
+- **Slint:** declarative UI, native rendering, desktop/mobile/embedded; review DSL/tooling and licensing distinctions.
+- **Iced:** Elm-inspired message/update model; inspect widget coverage and accessibility.
+- **egui:** immediate-mode UI for tools/inspectors; different from retained consumer UI.
+- **GPUI:** GPU-oriented Rust UI; general-purpose stability and ecosystem breadth need scrutiny.
+- **GTK / Qt:** mature native widgets; distribution, platform conventions, and language bindings have costs.
+
+### Mobile
+- **SwiftUI / UIKit:** first-class iOS APIs and native experience, Apple-specific.
+- **Jetpack Compose / Android Views:** first-class Android APIs, Android-specific.
+- **React Native / Expo:** TypeScript reuse and native mobile UI; native module/build integration remains.
+- **Flutter:** consistent widget/rendering system and mature mobile workflow; Dart and platform channels are trade-offs.
+- **Kotlin Multiplatform:** shared business logic with native UI option; not automatically one universal UI toolkit.
+- **Capacitor / Ionic:** web skill reuse in WebView with plugins; performance/UX constraints remain.
+- **NativeScript:** JS/TS-to-native approach; assess ecosystem and maintenance.
+
+Mobile is more than rendering: lifecycle, permissions, background work, push, secure storage, biometrics, deep links, accessibility, keyboard/IME, signing, app-store packaging, and OS compatibility.
+
+### Platform reality
+A single codebase does not guarantee identical behavior. Publish per-target:
+- OS and minimum version;
+- renderer/graphics backend;
+- widget and input support;
+- accessibility semantics and assistive-technology tests;
+- native API coverage;
+- lifecycle/background execution;
+- packaging, signing, update path;
+- limitations/fallback behavior;
+- maturity: stable, beta, experimental, unsupported.
+
+## 10. Graphics, games, real-time systems
+
+- **wgpu / WebGPU:** portable GPU abstraction; feature availability varies by adapter.
+- **Vulkan / DirectX / Metal / OpenGL:** native graphics APIs with distinct platform coverage and complexity.
+- **Three.js / Babylon.js:** browser 3D ecosystems, not general app frameworks.
+- **PixiJS:** 2D rendering and interactive graphics.
+- **Bevy:** Rust ECS game engine and real-time foundation, not business UI framework.
+- **Fyrox / macroquad / ggez:** Rust game/graphics alternatives with different editor/scene depth.
+- **Godot:** mature open-source engine with editor, scenes, physics, animation, export.
+- **Unity / Unreal:** large commercial game-production ecosystems.
+- **Makepad / Slint / GPUI / egui:** overlap between custom-rendered UI and graphics tooling.
+
+**Kian lesson:** integrate specialist engines first. Begin any first-party graphics layer with rendering abstraction, assets, input, resource lifecycle, profiling, and fallback—not a promise to recreate a full game engine.
+
+## 11. CLI, edge, embedded, deployment
+
+### CLI/TUI
+Rust: clap, argh, ratatui, dialoguer, inquire, crossterm.  
+TypeScript: Commander, yargs, oclif, Ink, prompts, zx.
+
+Kian can add value through consistent scaffolding, configuration, diagnostics, plugins, and task orchestration. A new terminal renderer is not automatically needed.
+
+### Edge/serverless
+Cloudflare Workers, Deno Deploy, Vercel Functions, AWS Lambda, Fastly Compute, and Spin/Wasm differ in APIs, CPU/time limits, filesystem/network constraints, startup, and lifecycle.
+
+A portable server API needs capability discovery, explicit unsupported-operation errors, adapter tests, streaming/cancellation semantics, build-time limits where possible, deployment manifests, and local emulation.
+
+### Embedded/IoT
+Rust has meaningful foundations such as embedded-hal, Embassy, esp-hal, probe-rs, and embedded graphics/UI projects. TypeScript generally targets managed runtimes, gateways, and device-management tools rather than universal bare-metal firmware.
+
+**Parity rule:** editions should match where both runtimes can reasonably support a capability. Do not fake parity by silently degrading or pretending TypeScript has universal bare-metal support.
+
+## 12. Cross-market trade-offs
+
+1. **Integration vs modularity:** batteries-included stacks save setup but may increase lock-in.
+2. **Abstraction vs escape hatches:** consistency must not block protocols or native APIs.
+3. **Runtime consistency vs footprint:** bundled runtimes are predictable but larger; system runtimes are smaller but vary.
+4. **Compile-time safety vs iteration speed:** static checks catch errors but can add compile latency and diagnostic complexity.
+5. **Fine-grained reactivity vs mental-model complexity:** precise updates need explicit ownership/debugging.
+6. **Cross-platform code vs native fidelity:** shared code cannot erase OS differences.
+7. **Fast releases vs stability:** new capability can increase migration costs.
+8. **Plugins vs supply-chain risk:** extensibility expands attack surface.
+9. **AI speed vs verification burden:** generated code raises the value of tests, docs, review.
+10. **Permissive open source vs sustainability:** license freedom does not fund maintainers or guarantee governance.
+
+## 13. Developer survey evidence
+
+These figures describe survey respondents, not universal market shares.
+
+### Stack Overflow Developer Survey 2026
+Technology data reports Node.js used by 46.4% of respondents and React by 41.5%; Next.js 20.6%, Vue 17.2%, Angular 16.0%, Express 15.6%, and Svelte 7.8%. Its admired/desired measure reports Rust admired by 67.4% of users and TypeScript by 53.0%; admiration is not adoption.
+
+The 2026 AI data reports 83% use at least one AI tool at work; 65.9% use coding assistants/agents; 26.2% use AI agents/workflows. Before using generated code, 76.5% run it locally, 63.9% compare it with codebase context, 53.0% inspect tests/security, and only 9.6% use it as-is.
+
+**Implication:** AI-ready structure and verification are product requirements; unreviewed autonomous generation is not a defensible quality strategy.
+
+Sources: [technology data](https://survey.stackoverflow.co/2026/technology/data), [AI data](https://survey.stackoverflow.co/2026/ai/data).
+
+### State of JavaScript 2025
+Published results identify cognitive overload, ecosystem issues, breaking changes, education, performance, state management, tooling, and fragmentation as recurring front-end pain points. Build-tool respondents frequently mention configuration, excessive complexity, and performance. This is opt-in survey feedback, not a census.
+
+Sources: [front-end frameworks](https://2025.stateofjs.com/en-US/libraries/front-end-frameworks/), [build tools](https://2025.stateofjs.com/en-US/libraries/build-tools/), [usage and pain points](https://2025.stateofjs.com/en-US/usage/).
+
+### State of Rust 2025 (published March 2026)
+The Rust survey reports 7,156 completed responses. Slow compilation/resource use remains a prominent productivity issue; debugging is also raised, and official documentation remains a preferred learning reference. The survey team warns against overgeneralizing from the sample.
+
+Source: [2025 State of Rust survey results](https://blog.rust-lang.org/2026/03/02/2025-State-Of-Rust-Survey-results/).
+
+## 14. Kian differentiation hypotheses
+
+| Hypothesis | Required behavior | Proof before marketing |
 |---|---|---|
-| React Native | JavaScript/TypeScript ecosystem, native mobile UI model, large community | Native module/build configuration, platform divergence, dependency compatibility |
-| Expo | Integrated React Native developer workflow, build and deployment services | Some advanced native integrations require config plugins or custom development builds |
-| Flutter | Consistent cross-platform UI, hot reload, mature mobile workflow | Dart; platform channels/plugins; platform-specific capabilities can lag native APIs |
-| Kotlin Multiplatform | Share business logic across platforms while retaining native UI options | Not a single UI framework; platform-specific code and build configuration remain |
-| Capacitor / Ionic | Web technology wrapped for mobile, broad web skill reuse | WebView UX/performance limits for some apps; native APIs depend on plugins |
-| Native SwiftUI / UIKit and Kotlin / Jetpack Compose | First-class platform APIs and native experience | Separate implementations and skills for each platform |
-| NativeScript | JavaScript/TypeScript with native platform access | Smaller ecosystem and mindshare |
-| Slint / Dioxus | Rust-based multi-platform UI options | Capability and maturity must be checked by OS, device class, and renderer |
+| Independent editions | Separate toolchains, dependency graphs, builds, tests, deploys | Clean-room CI with opposite toolchain absent |
+| Behavioral parity | Shared language-neutral contracts | Cross-edition conformance tests and parity report |
+| Coherent workflow | Consistent CLI, config, diagnostics, docs | Task-based user tests and time-to-first-app |
+| Modularity | Packages independently usable | Minimal-install and dependency graph tests |
+| Platform breadth | Explicit capability per target | Per-OS integration/accessibility matrix |
+| Reliable DX | Fast iteration and actionable diagnostics | Measured edit/build/test latency and error-recovery studies |
+| AI readiness | Machine-readable specs and deterministic checks | Agent pass rate and review correction rate |
+| Stability | Semver, deprecation, migration tools, support windows | Published compatibility policy and release audit |
+| Open governance | Transparent decisions, security process, contributor path | Maintainer roles, RFC process, response-time reporting |
 
-**Kian implication:** mobile is not merely desktop UI resized. It requires lifecycle, permissions, background execution, push notifications, accessibility, app-store packaging, signing, deep links, platform navigation, and OS-version compatibility.
+## 15. Strategic risks
 
-### 2.8 Graphics, rendering, and game technology
+- Scope explosion across compiler, renderer, ORM, mobile bridge, game engine, and package manager.
+- Parity tax: two independent implementations increase maintenance; shared specs/tests reduce but do not eliminate drift.
+- Premature platform promises for iOS, Android, TV, wearables, BSD, or embedded.
+- Ecosystem cold start: packages, examples, tutorials, integrations, and community are network effects.
+- Maintenance concentration: broad frameworks need release engineering, security response, and governance.
+- Premature reinvention of mature database drivers, compilers, graphics APIs, or native toolkits.
+- Abstraction leakage around HTTP, SQL, async, memory, or native APIs.
+- Inadequate accessibility for keyboard, screen reader, IME, focus, contrast, and semantics.
+- AI-generated architecture drift without canonical specs and automated review.
 
-| Area | Projects | Strategic role |
-|---|---|---|
-| Rust game engines | Bevy, Fyrox, macroquad, ggez | Game loops, ECS/scene systems, input, assets, rendering |
-| Native graphics APIs | wgpu, Vulkan, DirectX, Metal, OpenGL | GPU abstraction and platform rendering foundations |
-| Web graphics | WebGPU, WebGL, Three.js, Babylon.js, PixiJS | Browser-based 2D/3D and interactive graphics |
-| General game engines | Godot, Unity, Unreal Engine | Adjacent ecosystems with much deeper editor, asset, physics, and production pipelines |
-| UI/graphics hybrids | Makepad, GPUI, Slint, egui | Custom-rendered application interfaces and tools |
+## 16. Architecture and sequencing implications
 
-**Kian implication:** graphics should initially be an integration layer, not a promise to replace mature game engines. A credible graphics layer needs resource management, shaders, input, accessibility boundaries, GPU fallback, and profiling.
+1. Write language-neutral specs for component behavior, routing, errors, config, serialization, capabilities, lifecycle.
+2. Define independent edition boundaries and verify them in CI before broad implementation.
+3. Build a minimal vertical slice: CLI → template → UI component → state → route → server endpoint → validation → test → production build.
+4. Implement the same slice independently in both editions.
+5. Add conformance tests before adding targets.
+6. Start with web/server, then desktop shell; treat mobile as a separate lifecycle/native program.
+7. Integrate mature database, graphics, and deployment foundations before replacing them.
+8. Add accessibility and security gates from first UI/server releases.
+9. Publish performance/compatibility results only after reproducible benchmarks.
+10. Expand into edge, game/graphics, and embedded only when maintainers and test infrastructure can support them.
 
-### 2.9 CLI, TUI, embedded, and edge
+## 17. Next audit: what is still missing
 
-- **CLI/TUI:** Rust projects include clap, argh, ratatui, dialoguer, inquire, and crossterm. TypeScript/JavaScript projects include Commander, yargs, oclif, Ink, prompts, and zx. The opportunity is consistent project generation, diagnostics, configuration, and plugin discovery—not necessarily a new low-level terminal renderer.
-- **Embedded/IoT:** Rust's embedded ecosystem includes Embassy, esp-hal, embedded-hal, probe-rs, and Slint's embedded targets. TypeScript is generally less suitable for bare-metal embedded targets; Kian TypeScript should state this honestly and focus on supported runtimes, gateways, and device-management tooling rather than promise universal bare-metal parity.
-- **Edge/serverless:** Cloudflare Workers, Deno Deploy, Vercel Functions, AWS Lambda, Fastly Compute, and Spin/Wasm are deployment environments with different APIs, limits, and lifecycle models. A portable server API needs an adapter/capability layer and conformance tests.
+This is broad, not exhaustive. A rigorous next pass should record for each shortlisted product: exact version/date; license/trademark policy; supported OS/architecture/renderer/minimum version; release and maintainer activity; issue/PR sample with sampling rules; documentation/tutorial freshness; package/plugin health; security advisories/supply-chain posture; reproducible benchmarks; migration guarantees; production case studies.
 
-## 3. Competitor strengths and weaknesses: cross-market synthesis
+No numeric competitor ranking is published because normalized evidence has not yet been collected.
 
-### What incumbents do exceptionally well
+## 18. Primary sources
 
-- **React:** ecosystem breadth, community answers, integrations, hiring availability.
-- **Angular:** integrated conventions, TypeScript-first tooling, enterprise architecture.
-- **Vue / Svelte:** approachable component authoring and cohesive UI experience.
-- **Next.js / Nuxt / SvelteKit:** integrated routing, rendering, and server workflows.
-- **Vite:** focused development experience and broad plugin adoption.
-- **Node.js:** package compatibility and production maturity.
-- **Bun / Deno:** willingness to rethink runtime and tooling integration.
-- **Axum / Actix:** strong Rust backend foundations.
-- **Dioxus:** ambition across web, desktop, mobile, and full-stack Rust.
-- **Leptos:** fine-grained reactivity and server-rendered Rust web applications.
-- **Tauri:** practical lightweight native shell around web UI.
-- **Flutter:** consistent cross-platform UI and mature mobile workflow.
-- **Bevy / Godot / Unity / Unreal:** specialized graphics/game tooling that a general app framework should not casually recreate.
+- [Stack Overflow Developer Survey 2026](https://survey.stackoverflow.co/2026/)
+- [Stack Overflow 2026 technology data](https://survey.stackoverflow.co/2026/technology/data)
+- [Stack Overflow 2026 AI data](https://survey.stackoverflow.co/2026/ai/data)
+- [State of JavaScript 2025](https://2025.stateofjs.com/en-US/)
+- [State of JavaScript survey schedule](https://stateofjs.com/en-US)
+- [State of Rust 2025 survey results](https://blog.rust-lang.org/2026/03/02/2025-State-Of-Rust-Survey-results/)
+- [MDN Web Docs](https://developer.mozilla.org/)
+- [Web Platform Tests](https://web-platform-tests.org/)
+- [WHATWG HTML Living Standard](https://html.spec.whatwg.org/)
+- [W3C WAI-ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/)
+- [WebAssembly specifications](https://webassembly.org/)
+- [OWASP Cheat Sheet Series](https://cheatsheetseries.owasp.org/)
 
-### Recurring weaknesses and friction themes
+### Selected issue-tracker evidence (8 December 2026)
+Issue trackers illustrate real maintenance burdens, not general unreliability:
+- [Tauri issues](https://github.com/tauri-apps/tauri/issues) include OS-specific accessibility, activity lifecycle, WebView, IPC, windowing, and packaging reports.
+- [Tauri WebView API](https://github.com/tauri-apps/tauri/blob/dev/packages/api/src/webview.ts) documents platform-specific behavior.
+- [Tauri WebView version documentation](https://github.com/tauri-apps/tauri-docs/blob/v2/src/content/docs/reference/webview-versions.md) explains that platforms use different system WebView implementations and release lifecycles.
+- [Next.js cache report](https://github.com/vercel/next.js/issues/96803) and [hydration report](https://github.com/vercel/next.js/issues/98595) illustrate why individual reports require reproduction and maintainer triage; issue titles alone do not prove a confirmed defect.
 
-These are recurring themes in public discussions, not universal defects:
+**Kian lesson:** test lifecycle transitions, WebView versions, accessibility trees, IME, IPC, and packaging separately. Expose capability differences and classify reports by reproduction quality and upstream status.
 
-1. **Fragmented stacks:** developers must select and integrate many tools before shipping a product.
-2. **Hidden complexity:** caching, hydration, server/client boundaries, async behavior, and build pipelines can become difficult to debug.
-3. **Ecosystem churn:** migrations and changing conventions impose recurring maintenance work.
-4. **Platform inconsistency:** native APIs, WebViews, packaging, permissions, and rendering differ by OS.
-5. **Uneven maturity:** a framework may advertise a target while individual APIs, plugins, or renderers remain experimental.
-6. **Documentation drift:** tutorials and examples can lag behind rapidly changing APIs.
-7. **Build and iteration costs:** compile times, memory use, dependency resolution, and tooling integration affect real developer experience.
-8. **Accessibility gaps:** custom renderers and component libraries can miss keyboard, screen-reader, IME, focus, and semantics behavior.
-9. **Lock-in concerns:** hosting-specific APIs, runtime assumptions, or opaque abstractions can make migration expensive.
-10. **AI-generated code inconsistency:** agents can generate plausible but incompatible patterns when project conventions and current documentation are unclear.
-
-## 4. Where Kian could differentiate
-
-| Potential differentiator | What it must mean in practice | Evidence required |
-|---|---|---|
-| Two independent editions | Each edition builds, tests, deploys, and runs without the other | Clean-room builds with the opposite language/toolchain absent |
-| Capability parity | Shared behavior contracts and equivalent end-user capabilities | Cross-edition conformance suite and published parity matrix |
-| One coherent workflow | Predictable CLI, diagnostics, config, docs, and project lifecycle | Time-to-first-app studies and task-based usability tests |
-| Modular architecture | UI, server, data, rendering, and deployment can be used separately | Dependency graph and minimal-install tests |
-| Platform transparency | Feature-by-feature support and maturity labels | CI on real OS/device targets and explicit unsupported states |
-| Stable APIs | Migration policy and compatibility guarantees | SemVer policy, release notes, deprecation tests |
-| AI-friendly structure | Reliable context, examples, and machine-readable contracts | Agent task benchmarks with pass/fail tests and human review |
-| Design-system integration | Tokens, components, accessibility, and responsive behavior map from design artifacts | Figma-to-code pilot and visual regression suite |
-
-## 5. Strategic risks
-
-- **Scope risk:** attempting to build every layer and every target at once will prevent a usable release.
-- **Parity tax:** two independent implementations double some engineering and maintenance work. Shared specs and test fixtures reduce drift but do not eliminate it.
-- **Platform promise risk:** advertising iOS, Android, TV, wearables, BSD, or embedded support before proving the toolchain creates credibility debt.
-- **Ecosystem cold start:** packages, examples, tutorials, integrations, and community support are network effects that cannot be generated by architecture alone.
-- **Maintenance concentration:** a broad framework requires sustained maintainers, release engineering, security response, and governance.
-- **Premature reinvention:** rebuilding a mature database driver, compiler, graphics API, or native toolkit may consume effort without differentiating Kian.
-- **AI overconfidence:** generated code can pass superficial review while violating platform, concurrency, security, or compatibility assumptions.
-
-## 6. Recommended competitive posture
-
-Kian should be **an integration-and-coherence project first, and a replacement technology second**.
-
-1. Reuse mature low-level foundations where they do not violate edition independence.
-2. Build first-party contracts and user-facing orchestration where fragmentation hurts most.
-3. Keep escape hatches to native APIs and ecosystem packages.
-4. Pick one vertical slice with meaningful value across both editions.
-5. Publish transparent benchmarks against relevant alternatives, including negative results.
-6. Treat parity and platform support as testable product features.
-7. Never claim universal superiority. Explain which workloads and targets Kian serves best.
-
-## 7. Source map
-
-### Primary project documentation
-- React: https://react.dev/
-- Vue: https://vuejs.org/guide/
-- Angular: https://angular.dev/overview
-- Svelte: https://svelte.dev/docs
-- Solid: https://docs.solidjs.com/
-- Qwik: https://qwik.dev/docs/
-- Next.js: https://nextjs.org/docs
-- Nuxt: https://nuxt.com/docs
-- SvelteKit: https://svelte.dev/docs/kit
-- TanStack Start: https://tanstack.com/start/latest
-- Astro: https://docs.astro.build/
-- Vite: https://vite.dev/guide/
-- Node.js: https://nodejs.org/docs/latest/api/
-- Bun: https://bun.sh/docs
-- Deno: https://docs.deno.com/
-- Hono: https://hono.dev/docs/
-- NestJS: https://docs.nestjs.com/
-- Axum: https://docs.rs/axum/latest/axum/
-- Actix Web: https://actix.rs/docs/
-- SQLx: https://docs.rs/sqlx/latest/sqlx/
-- Diesel: https://diesel.rs/guides/
-- Tauri: https://tauri.app/learn/
-- Electron: https://www.electronjs.org/docs/latest/
-- Dioxus: https://dioxuslabs.com/learn/0.7/
-- Leptos: https://book.leptos.dev/
-- Slint: https://docs.slint.dev/
-- Iced: https://iced.rs/
-- egui: https://docs.rs/egui/latest/egui/
-- Bevy: https://bevy.org/learn/book/introduction/
-- Flutter: https://docs.flutter.dev/
-- React Native: https://reactnative.dev/docs/getting-started
-- Kotlin Multiplatform: https://www.jetbrains.com/help/kotlin-multiplatform-dev/get-started.html
-- WebAssembly: https://webassembly.org/
-- WebGPU: https://www.w3.org/TR/webgpu/
-
-### Comparative research and community signals
-- Vercel, full-stack frameworks in 2026: https://vercel.com/i/full-stack-framework
-- Rust UI framework comparison (community-maintained study): https://github.com/MattSzymonski/Rust-UI-Frameworks-Test
-- Rust desktop GUI ecosystem survey: https://blog.wybxc.cc/blog/rust-gui-survey-2026/
-- Rust UI landscape (GOSIM): https://europe2024.gosim.org/images/speakers/66424f229c41c4b4ec4f7cfb_Nico_Burns-GOSIM-sorui-2024-05.pdf
-- Stack Overflow Developer Survey 2026: https://survey.stackoverflow.co/2026/
-- State of Developer Experience 2026: https://www.atlassian.com/teams/software-development/state-of-developer-experience-2026
-
-### Selected first-hand discussions
-- React pain points: https://www.reddit.com/r/reactjs/comments/1l5lah1/is_react_really_that_great/
-- Next.js churn: https://www.reddit.com/r/nextjs/comments/1q145oz/anyone_else_exhausted_by_the_constant_churn_in/
-- Next.js complexity and debugging: https://www.reddit.com/r/nextjs/comments/1iuv3g1/big_rant_about_how_much_nextjs_sucks_at_any_type/
-- Rust GUI ecosystem uncertainty: https://www.reddit.com/r/rust/comments/1ye1cq2/state_of_rust_gui/
-- Iced vs Dioxus: https://www.reddit.com/r/rust/comments/1bs192i
-- Rust backend choices: https://www.reddit.com/r/rust/comments/1vo70bz/what_is_the_status_of_web_development_in_rust/
-- Electron vs Tauri trade-offs: https://www.reddit.com/r/electronjs/comments/1s0afeg/how_do_you_explain_the_electron_vs_tauri_tradeoff/
-- Flutter platform-channel limitations: https://www.reddit.com/r/FlutterDev/comments/1luhef8
-
-## 8. Research limitations
-
-This is a broad first-pass landscape, not a claim to have read every issue, pull request, forum thread, package, benchmark, or user review for every competitor. Public comments are self-selected and frequently describe specific versions, operating systems, and workloads. Vendor documentation is authoritative for intended features but not independent proof of performance. The next research iteration should add version-pinned feature audits, issue/PR sampling, repeatable benchmarks, and interviews with developers shipping production software.
-
-
-### Selected upstream issue-tracker evidence (snapshot: 8 December 2026)
-
-Issue trackers reveal concrete integration and platform edge cases. They should be interpreted as examples of the maintenance burden in complex cross-platform systems, not as evidence that a framework is generally unreliable.
-
-- Tauri's issue tracker shows active OS-specific reports around Linux accessibility trees, Android activity recreation and WebView lifetime, Windows process handling, macOS window lifecycle, WebView IPC, and packaging: https://github.com/tauri-apps/tauri/issues
-- A Tauri feature request asks for custom request headers when loading a URL in a WebView, illustrating how a native shell may need to expose platform-specific network configuration: https://github.com/tauri-apps/tauri/issues/14956
-- Tauri's WebView API documents platform-specific support differences for background throttling and browser accelerator keys: https://github.com/tauri-apps/tauri/blob/dev/packages/api/src/webview.ts
-- Tauri's WebView version documentation explains that Windows, Android, iOS, macOS, and Linux use different system WebView implementations and version lifecycles: https://github.com/tauri-apps/tauri-docs/blob/v2/src/content/docs/reference/webview-versions.md
-- Next.js issue reports demonstrate that cache behavior and server-action serialization can have subtle edge cases across hydration and reloads. Individual reports require reproduction and maintainer triage before being treated as confirmed framework defects: https://github.com/vercel/next.js/issues/96803
-- A Next.js report of duplicate DOM after hydration was auto-closed for an invalid reproduction link, which is a useful reminder that issue titles alone do not establish a confirmed defect: https://github.com/vercel/next.js/issues/98595
-
-**Design lesson for Kian:** expose platform capability differences in the API and docs; test lifecycle transitions, WebView versions, accessibility trees, IME, IPC, and packaging independently; and classify incoming reports by reproduction quality and upstream status.
+## 19. Limitations
+This report does not claim to have read every issue, PR, forum thread, package, benchmark, or user review. Public comments are self-selected and version/workload-specific. Vendor documentation is authoritative for intended features, not independent proof of performance. The next iteration should add version-pinned feature audits, transparent issue sampling, repeatable benchmarks, and interviews with production developers.
