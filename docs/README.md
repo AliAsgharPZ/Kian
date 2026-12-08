@@ -9,6 +9,7 @@
 
 ## Research
 - [Competitive landscape](research/competitive-landscape.md)
+- [Competitor dossiers](research/competitor-dossiers.md)
 - [Developer feedback and AI-assisted development](research/developer-feedback-and-ai.md)
 - [Research methodology](research/methodology.md)
 
