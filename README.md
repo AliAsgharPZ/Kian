@@ -110,4 +110,4 @@ Please report suspected vulnerabilities privately. See [SECURITY.md](SECURITY.md
 
 ## License
 
-A license has not yet been selected. Until one is added, do not assume that this repository grants permission to reuse, distribute, or modify its contents.
+Kian is licensed under the [Apache License 2.0](LICENSE). You may use, modify, and redistribute the project, including in commercial products, subject to the license terms. The license includes an explicit patent grant and requires preservation of applicable notices and notices of modified files.
