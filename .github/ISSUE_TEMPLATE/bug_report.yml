@@ -1,0 +1,60 @@
+name: Bug report
+description: Report a reproducible defect in Kian.
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: "Please search existing issues first. Do not include secrets or personal data."
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition
+      options:
+        - Rust
+        - TypeScript
+        - Shared specification
+        - Tooling
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kian version or commit
+      placeholder: "e.g. commit SHA / release"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, architecture, runtime/toolchain versions, and target platform.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Provide the smallest reliable reproduction.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots
+      description: Remove secrets, tokens, and private information before posting.
+    validations:
+      required: false
