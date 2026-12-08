@@ -83,6 +83,7 @@ The implementation directories will be populated incrementally. The repository i
 
 ## Research and architecture
 
+- [Product requirements](docs/product-requirements.md)
 - [Competitive landscape](docs/research/competitive-landscape.md)
 - [Developer feedback and AI-assisted development](docs/research/developer-feedback-and-ai.md)
 - [Research methodology and evidence policy](docs/research/methodology.md)
