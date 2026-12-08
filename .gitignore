@@ -9,7 +9,6 @@ Thumbs.db
 # Rust
 /target/
 **/target/
-Cargo.lock
 
 # TypeScript / JavaScript
 node_modules/
