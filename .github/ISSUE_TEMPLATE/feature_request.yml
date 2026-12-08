@@ -1,0 +1,47 @@
+name: Feature request
+description: Propose a capability or improvement.
+title: "[Feature]: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: "Explain the user problem first. A proposed implementation is optional."
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition scope
+      options:
+        - Rust
+        - TypeScript
+        - Both editions
+        - Shared specification
+        - Tooling / platform
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and user story
+      description: Who needs this, and what are they trying to accomplish?
+      placeholder: "As a ..., I want ..., so that ..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe expected behavior, API shape, or workflow.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and trade-offs
+    validations:
+      required: false
+  - type: textarea
+    id: platforms
+    attributes:
+      label: Relevant platforms and constraints
+    validations:
+      required: false
