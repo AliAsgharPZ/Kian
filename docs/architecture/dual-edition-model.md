@@ -2,83 +2,56 @@
 
 ## Decision
 
-Kian will maintain two independent first-class editions. Neither is the frontend of the other, and neither is required to build or run the other.
+Kian has two independent first-class editions. Neither is the frontend, backend, wrapper, compatibility layer, or prerequisite of the other.
 
-## User-facing promise
+## The only shared point
 
-A developer choosing Kian Rust should be able to:
-- Create and manage a project with Rust-oriented tools.
-- Build UI and application logic in Rust.
-- Build backend services and data access in Rust.
-- Build and test supported targets using the Rust edition's own workflow.
-- Ship without authoring TypeScript or installing the TypeScript edition.
+The only intended commonality is the externally observable result: for agreed use cases, both editions should let users achieve equivalent outcomes and behavior.
 
-A developer choosing Kian TypeScript should be able to do the equivalent entirely in TypeScript, without requiring Rust or the Rust edition.
+This does **not** mean shared APIs, internal contracts, source, architecture, toolchains, or tests. Each edition is free to solve the same user problem differently.
 
-This promise is a product requirement and must be tested, not merely stated in marketing.
+## Complete implementation independence
 
-## Independent implementation
+Each edition independently owns and develops:
 
-Each edition owns:
-- Its public APIs and idiomatic language bindings.
-- Its compiler/transformation and build pipeline.
-- Its development server and CLI.
-- Its runtime/execution strategy for supported targets.
-- Its package and dependency model.
-- Its test and debugging integrations.
-- Its release artifacts and installation requirements.
+- Source code and internal architecture.
+- Language processing and compilation/transformation.
+- Runtime and execution strategy.
+- UI engine, component system, styling engine, and design-system implementation.
+- Routing, state, forms, data, networking, backend, and API implementations.
+- CLI, development server, build system, package manager, dependency resolution, and registry strategy.
+- Testing, debugging, profiling, diagnostics, and CI infrastructure.
+- Documentation, examples, tutorials, and developer tools.
+- Dependencies and release workflows.
+- Internal specifications and implementation plans.
 
-Underlying platform components may differ. For example, a TypeScript web target may rely on browser JavaScript execution, while a Rust web target may compile to WebAssembly. That is acceptable if the user-facing capability contract is met and the difference is documented.
+There must be no mandatory shared source, generated code, internal specification, design token implementation, test harness, CI workflow, development tool, dependency, or package.
 
-## Parity without forced identical internals
+The editions may have entirely different repository layouts, development methods, release cycles, API shapes, and implementation priorities.
 
-Parity means comparable capabilities and behavior, not identical source code or identical API syntax.
+## Host-platform facilities
 
-For each capability, define:
-- User story and expected behavior.
-- API-level contract.
-- Error and edge-case behavior.
-- Security and permission model.
-- Platform availability.
-- Performance expectations and measurement method.
-- Conformance tests.
+Kian should build its own framework-owned capabilities rather than wrapping an unrelated framework as its core. Some facilities necessarily come from the execution host or platform. Examples include a browser engine, the operating system's native APIs, a JavaScript engine for TypeScript execution, and an external database server.
 
-Each edition can implement the contract idiomatically. Any intentional difference must be documented and approved.
+These are explicit host/platform facilities, not shared Kian implementations. Each edition may rely on different host facilities where appropriate. Their use, constraints, and security boundaries must be documented independently.
 
-## Shared specifications
+The TypeScript edition ultimately executes through a JavaScript host/runtime. TypeScript source is transformed to JavaScript for execution; Kian must not claim that TypeScript can execute without a JavaScript execution environment.
 
-Use language-neutral formats where practical:
-- Markdown and structured RFCs for design.
-- JSON/YAML schemas for configuration and fixtures.
-- OpenAPI/JSON Schema or protocol definitions for network contracts.
-- Token formats for design systems.
-- Golden test cases for serialization, routing, validation, and rendering behavior.
+## Equivalent outcomes
 
-Do not force all internal data structures into a lowest-common-denominator model.
+Each edition defines and validates its own implementation. Product-level comparisons may assess whether agreed user workflows produce equivalent results, but this must not introduce shared internal test infrastructure or force identical APIs.
 
-## Interoperability
+Where a capability differs by platform or edition, document that difference honestly. Do not claim parity based only on package names or roadmap entries.
 
-Optional integration may use:
-- HTTP and WebSocket APIs.
-- JSON, CBOR, or protocol buffers.
-- WebAssembly and component-model boundaries.
-- FFI or platform-native interfaces.
+## Non-goals
 
-The default install and build path for each edition must remain independent.
+- A Rust core with a TypeScript-only UI presented as two complete editions.
+- A TypeScript edition that shells out to Cargo for normal development.
+- One shared runtime with two thin language bindings.
+- A shared lowest-common-denominator architecture.
+- Shared implementation specifications or test harnesses.
+- Mandatory dependencies on the other edition.
 
-## CI requirements
+## Validation principle
 
-CI must include:
-- Rust edition build/test jobs that do not install Node or TypeScript toolchains unless a clearly isolated test utility requires it.
-- TypeScript edition build/test jobs that do not install Rust or Cargo.
-- Shared specification validation.
-- Cross-edition conformance tests that compare observable behavior without sharing runtime dependencies.
-- Platform matrix jobs with explicit unsupported/experimental labels.
-
-## Anti-patterns
-
-- Rust core with a TypeScript-only UI presented as a complete Rust edition.
-- TypeScript APIs that shell out to Cargo for normal builds.
-- A single runtime with two thin language bindings.
-- Shared generated code that makes one edition impossible to build alone.
-- A parity claim based only on package names rather than tested user workflows.
+Each edition must be independently installable, buildable, testable, and usable for its supported workflows using only its own development environment and explicitly documented host facilities.
