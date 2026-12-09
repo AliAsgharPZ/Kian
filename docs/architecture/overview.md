@@ -2,94 +2,48 @@
 
 ## Architectural goal
 
-Kian is one product with two independently usable implementations:
+Kian is one product vision delivered through two fully independent implementations:
 
-- Kian Rust: an end-to-end ecosystem implemented and operated from Rust.
-- Kian TypeScript: an end-to-end ecosystem implemented and operated from TypeScript.
+- **Kian Rust:** an end-to-end ecosystem built and operated independently in Rust.
+- **Kian TypeScript:** an end-to-end ecosystem built and operated independently in TypeScript.
 
-The product should feel coherent across both editions, but neither edition may be a thin wrapper around the other.
+The only intended commonality is equivalent externally observable results for agreed user workflows. The editions do not share implementation assets or internal infrastructure.
 
-## Architectural layers
+## Independence boundary
 
-The following is a target architecture, not a claim that these layers have been implemented.
+Each edition independently owns its source code, architecture, APIs, compiler or transformation pipeline, runtime strategy, UI engine, design system, styling, routing, state, forms, networking, backend, storage, platform adapters, CLI, build system, package manager, dependencies, tests, CI, debugging tools, documentation, examples, and release process.
 
-1. **Language and project layer:** project model, module conventions, configuration, public API conventions.
-2. **Compiler and build layer:** parsing/transformation where required, dependency graph, incremental build, bundling, code generation, diagnostics, source maps.
-3. **Execution layer:** browser, server, native, worker, edge, and embedded execution adapters as applicable.
-4. **UI layer:** component model, reactivity/state, rendering, styling, forms, routing, accessibility, animation.
-5. **Application services:** networking, serialization, validation, authentication, authorization, storage, database access, realtime, background work.
-6. **Platform adapters:** browser APIs, desktop shells, mobile APIs, operating-system services, graphics backends, device integrations.
-7. **Developer experience:** CLI, project templates, dev server, test runner, inspector, debugger integration, profiler, docs, migration tools.
-8. **Distribution:** package management, registries, build artifacts, signing, release, deployment adapters.
+They may have different repository structures, development methods, API designs, priorities, and maturity levels. No shared source, generated code, internal specifications, design-token implementation, test harness, CI system, developer tool, or dependency may be required by both.
 
-## Dependency direction
+## Host facilities
 
-Higher-level packages may depend on lower-level contracts. Lower-level packages must not depend on application frameworks. Platform-specific behavior belongs behind explicit adapters or capability interfaces.
+Kian builds its own framework-owned capabilities. It may rely on unavoidable host facilities such as browser engines, operating-system APIs, JavaScript execution environments, or external database servers. These are host/platform dependencies, not shared Kian implementations, and must be documented separately for each edition.
 
-A suggested dependency direction:
+TypeScript source is transformed to JavaScript for execution in a JavaScript host/runtime. Kian must not claim that TypeScript can execute without such an environment.
 
-```text
-CLI / Templates / Docs
-          |
-Application Frameworks
-          |
-UI / Server / Data / Graphics APIs
-          |
-Runtime and Platform Adapters
-          |
-OS / Browser / Network / GPU
-```
+## Conceptual layers
 
-The diagram is conceptual. The Rust and TypeScript editions each own their implementation of this stack.
+The following capability layers are independently implemented by each edition:
 
-## Shared versus independent
-
-Allowed to share:
-- Language-neutral specifications and behavioral contracts.
-- Design tokens and neutral asset formats.
-- Documentation concepts, product terminology, and public capability definitions.
-- Test fixtures and conformance cases that can be consumed independently.
-- Versioned compatibility and security policies.
-
-Not allowed as a mandatory dependency:
-- Rust source or compiled Rust runtime required by TypeScript.
-- TypeScript source or Node tooling required by Rust.
-- One edition's compiler, package manager, or dev server required to build the other.
-- A single shared runtime disguised as language bindings.
-
-Optional interoperability may use stable boundaries such as HTTP, JSON, protocol buffers, WebAssembly components, or documented FFI. Interoperability must remain optional.
+1. Language and project model.
+2. Compiler/transformation and build pipeline.
+3. Execution and lifecycle.
+4. UI, rendering, styling, forms, routing, accessibility, and animation.
+5. Application services: networking, validation, identity integration, storage, databases, and background work.
+6. Platform adapters: browser, desktop, mobile, graphics, and device APIs.
+7. Developer experience: CLI, templates, development server, tests, debugging, profiling, and documentation.
+8. Distribution: package management, artifacts, signing, release, and deployment.
 
 ## Platform strategy
 
-Do not define support as a single yes/no property. Each capability needs a target-specific status:
-- Supported and tested
-- Supported with limitations
-- Experimental
-- Planned
-- Not supported
-- Not applicable
+Do not define support as one global yes/no property. Each edition must document target-specific maturity: supported and tested, supported with limitations, experimental, planned, unsupported, or not applicable.
 
-A platform may support rendering but not background execution, notifications, filesystem access, or a particular native API. These capabilities must be tracked separately.
+A platform may support rendering but not background execution, notifications, filesystem access, or a particular native API. Track capabilities separately.
 
 ## Quality attributes
 
-Every major subsystem should have explicit requirements for:
-- Correctness and determinism
-- Performance and resource usage
-- Security and permissions
-- Accessibility and input methods
-- Observability and diagnostics
-- Portability and compatibility
-- Documentation and learnability
-- Maintainability and release sustainability
+Each edition must independently establish requirements and evidence for correctness, performance, security, accessibility, observability, portability, maintainability, and learnability.
 
 ## Architecture gates
 
-No subsystem should be considered stable until it has:
-1. A written specification and rationale.
-2. A minimal working implementation in each relevant edition.
-3. Cross-edition behavioral conformance tests.
-4. Platform-specific tests for every claimed target.
-5. Public API documentation and runnable examples.
-6. Security and accessibility review appropriate to its surface.
-7. Performance baselines with reproducible methodology.
+A subsystem should not be called stable until its own edition has a reviewed design, working implementation, tests, platform validation for claimed targets, public API documentation, runnable examples, and appropriate security/accessibility review. Cross-edition evaluation may compare outcomes but must not introduce shared internal infrastructure.
