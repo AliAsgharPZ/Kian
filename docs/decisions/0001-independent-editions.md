@@ -1,48 +1,59 @@
-# ADR 0001: Two Independent First-Class Editions
+# ADR 0001: Fully Independent Rust and TypeScript Editions
 
-- **Status:** Accepted as a product constraint
-- **Date:** 2026-12-08
+- **Status:** Accepted
+- **Date:** 2026-12-09
 - **Decision owners:** Kian maintainers
 
 ## Context
 
-Kian is intended to provide a coherent development ecosystem in both Rust and TypeScript. A split architecture in which Rust only provides a backend and TypeScript only provides the frontend would not satisfy the product goal. Neither should be a required implementation dependency of the other.
+Kian is intended to provide a complete development ecosystem in both Rust and TypeScript. The two editions must not be a split frontend/backend product, two bindings over one runtime, or implementations coupled through shared internal infrastructure.
 
 ## Decision
 
-Maintain two independent editions:
+Kian will maintain two fully independent editions:
+
 - Kian Rust
 - Kian TypeScript
 
-Both editions target equivalent product capabilities where technically applicable. They may use different internal architectures and idiomatic APIs.
+**The only thing shared is the intended externally observable result:** equivalent outcomes and behavior for agreed user workflows.
 
-## Allowed shared assets
+There is no shared implementation layer or mandatory internal artifact.
 
-- Specifications and behavioral contracts.
-- Design tokens and neutral asset formats.
-- Documentation structure and terminology.
-- Test fixtures and conformance data.
-- Compatibility and governance policies.
+## Independence requirements
 
-## Prohibited mandatory coupling
+The editions do not share:
 
-- Rust edition requiring TypeScript source or toolchain.
-- TypeScript edition requiring Rust source, Cargo, or a Rust runtime.
-- Shared runtime or compiler that makes one edition a wrapper around the other.
-- Build pipelines that require the opposite edition.
+- Source code or generated implementation code.
+- Internal architecture or implementation specifications.
+- Compiler, runtime, toolchain, or build system.
+- Package manager, registry, dependency graph, or required dependencies.
+- UI engine, component implementation, styling engine, or design-system implementation.
+- API, backend, database, networking, or platform integration implementation.
+- Documentation implementation, examples, or tutorials.
+- Test infrastructure, test harnesses, CI pipelines, debugging tools, or developer tooling.
+- Repository structure, development process, or release workflow.
+
+Each edition may use a different architecture, API design, folder layout, development method, and implementation sequence.
+
+## Host facilities
+
+Unavoidable host facilities are allowed and are not considered shared Kian components. Examples include browser engines, operating-system APIs, JavaScript execution environments, and external database servers. Each edition must document its own host dependencies and limitations.
+
+The TypeScript edition uses JavaScript execution as its host environment after TypeScript transformation. Kian must not claim TypeScript executes without a JavaScript engine.
 
 ## Consequences
 
-**Positive**
-- Users can choose one language and remain within it.
-- Each edition can use the best native ecosystem foundations.
-- Product behavior can remain consistent through shared contracts.
+**Benefits**
+- Each edition can pursue the architecture best suited to its language.
+- Users can choose one edition without installing or learning the other.
+- No hidden coupling makes one implementation a prerequisite for the other.
 
 **Costs**
-- Implementation and maintenance effort is higher.
-- Parity must be continuously tested.
-- Some platform capabilities will differ because host runtimes and OS APIs differ.
+- The same product capabilities may need to be designed and implemented twice.
+- Maintenance and research costs are higher.
+- Equivalent behavior must be evaluated independently for each edition.
+- Platform support and maturity may differ.
 
 ## Validation
 
-A clean environment with only the relevant language toolchain must be able to install, build, test, and run each edition's supported vertical slice.
+Each edition must independently install, build, test, and run its supported workflows using its own development environment and explicitly documented host facilities. No shared internal test infrastructure may be required.
