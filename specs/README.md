@@ -1,7 +1,11 @@
-# Shared Specifications
+# Edition-Specific Specifications
 
-This directory contains language-neutral contracts used to keep the Rust and TypeScript editions behaviorally aligned.
+Kian Rust and Kian TypeScript maintain independent internal specifications.
 
-Potential formats include Markdown RFCs, JSON Schema, OpenAPI, token files, and portable test fixtures.
+This directory is **not** a shared specification layer and must not become a source of mandatory contracts, generated code, shared schemas, or implementation instructions for both editions.
 
-Specifications must describe observable behavior, edge cases, errors, and platform constraints. They must not prescribe shared implementation code or make one edition depend on the other.
+Edition-specific specifications belong inside the relevant edition's own area and are owned, versioned, reviewed, and evolved independently.
+
+The only product-level comparison is whether each edition can deliver equivalent externally observable results for agreed user workflows. That comparison must not force shared internals or shared test infrastructure.
+
+If this directory is retained, it is for repository navigation only. It must not be imported as a dependency by either edition.
