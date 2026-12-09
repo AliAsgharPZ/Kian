@@ -1,113 +1,80 @@
 # Kian
 
-**A unified, open-source development ecosystem with two independent, first-class editions: Rust and TypeScript.**
+**A modular, cross-platform development ecosystem with two fully independent editions: Rust and TypeScript.**
 
-Kian is an ambitious, modular framework project for building software across the web, server, desktop, mobile, command-line, graphics, and embedded environments.
+Kian is a long-term framework and developer-tooling project intended to provide a coherent way to build applications across multiple environments. It is designed as two parallel, independently engineered ecosystems:
 
-Its defining architectural promise is simple:
+- **Kian Rust** — a complete Rust-oriented edition.
+- **Kian TypeScript** — a complete TypeScript-oriented edition.
 
-- **Kian Rust** is a complete Rust-native development edition. A developer should be able to build an end-to-end product without writing TypeScript or depending on the TypeScript edition.
-- **Kian TypeScript** is a complete TypeScript-native development edition. A developer should be able to build an end-to-end product without writing Rust or depending on the Rust edition.
+The editions are not a Rust backend paired with a TypeScript frontend. Neither edition is a wrapper, compatibility layer, or prerequisite for the other.
 
-These are parallel implementations of one product vision—not a Rust backend with a TypeScript frontend, and not language bindings around one shared runtime.
+> **Core principle: Independent Implementations. Independent Architectures. Equivalent Results.**
 
-> **Project status:** Pre-implementation / architecture and research phase. The roadmap describes intended capabilities, not features that are already shipped.
+## The defining architectural rule
 
-## Why Kian?
+The only thing the two editions are intended to share is their externally observable result: for agreed use cases, they should enable equivalent outcomes and behavior.
 
-Today's development landscape is powerful, but fragmented. Teams often assemble a frontend framework, router, styling system, backend framework, database layer, build tool, desktop wrapper, mobile toolchain, test runner, and deployment adapters from separate projects. Each choice brings its own conventions, configuration, lifecycle, documentation, and compatibility constraints.
+They do **not** share source code, internal architecture, compiler, runtime, toolchain, build system, package manager, UI engine, design-system implementation, API implementation, documentation implementation, test infrastructure, development tools, dependencies, or internal specifications. They may use different repository structures, workflows, and engineering methods.
 
-Kian aims to provide a coherent, modular path through that landscape while preserving choice and avoiding unnecessary lock-in.
+Each edition is designed and evaluated on its own merits. Equivalent results do not require identical internals or identical APIs.
 
-## Two independent editions
+Kian will build its own framework-owned capabilities. Where a host platform necessarily supplies a facility—such as a browser engine, operating-system API, JavaScript execution engine, or database server—that facility is treated as an explicit host dependency, not as a Kian-owned shared implementation.
 
-| | Kian Rust | Kian TypeScript |
-|---|---|---|
-| Primary language | Rust | TypeScript |
-| Own implementation | Yes | Yes |
-| Own build and development tools | Yes | Yes |
-| Own runtime / execution model | Yes | Yes |
-| Own package and module strategy | Yes | Yes |
-| End-to-end use without the other edition | Required | Required |
-| Optional interoperability | Possible through documented boundaries | Possible through documented boundaries |
+## Why Kian exists
 
-The editions may share **language-neutral specifications, design tokens, documentation concepts, compatibility tests, and product principles**. They must not require each other's source code, compiler, package manager, runtime, or build pipeline.
+Modern application development often requires assembling many separately configured tools: UI frameworks, routing, state management, styling, forms, networking, backend frameworks, database layers, build systems, test runners, desktop or mobile wrappers, and deployment adapters.
 
-## Intended capability areas
+Kian aims to offer a coherent, modular ecosystem with deliberate architecture, predictable conventions, strong developer tooling, and a consistent quality bar—without forcing developers to adopt both language editions.
 
-Kian is planned as a modular ecosystem, not a UI library alone:
+The project is intentionally ambitious. It will be developed in validated stages rather than presenting a long-term vision as already delivered functionality.
 
-- **Application UI:** components, layouts, accessibility, forms, routing, state, styling, themes, animation, and design-system tooling.
-- **Web platform:** browser rendering, DOM integration, SSR, streaming, hydration, static generation, PWA, and browser extensions.
-- **Backend and full-stack:** HTTP, APIs, middleware, authentication, authorization, validation, realtime, server rendering, and background work.
-- **Data:** database drivers, query tools, migrations, schema management, and optional ORM layers.
-- **Native applications:** desktop and mobile application shells, native APIs, lifecycle integration, packaging, and signing workflows.
-- **Graphics and interactive applications:** 2D/3D rendering, GPU access, animation, input, and game-oriented primitives.
-- **Developer tooling:** CLI, project generator, dev server, compiler/build pipeline, diagnostics, debugging, testing, profiling, and documentation tools.
-- **Deployment and operations:** target adapters, reproducible builds, release automation, and deployment integrations.
-- **Extensibility:** plugins, adapters, integrations, templates, and a discoverable package ecosystem.
+## Intended scope
 
-Not every capability will be available on every target at the same time. Platform support will be documented per feature and verified by conformance tests.
+The roadmap explores the following capability areas:
 
-## Design principles
+- **Language and toolchain:** project configuration, parsing and analysis where applicable, compilation/transpilation, diagnostics, formatting, linting, language tooling, and incremental builds.
+- **Core execution:** lifecycle, scheduling, asynchronous work, events, errors, logging, serialization, resource management, and runtime services.
+- **UI development:** component composition, rendering, events, accessibility, forms, routing, state, and data-driven interfaces.
+- **Design and styling:** tokens, themes, responsive layouts, utility styling, component variants, RTL/LTR support, and a comprehensive component library.
+- **Motion and graphics:** transitions, timelines, gestures, 2D/3D primitives, rendering integrations, and performance diagnostics.
+- **Web and full-stack:** browser applications, server rendering, APIs, middleware, authentication integration, realtime communication, and backend application structure.
+- **Data and storage:** database connectivity, query tooling, schema management, migrations, local storage, caching, and optional ORM capabilities.
+- **Native applications:** desktop and mobile application integration, packaging, lifecycle, and access to supported operating-system APIs.
+- **Developer experience:** CLI, project generation, development server, debugging, testing, profiling, IDE integration, documentation, and interactive examples.
+- **Distribution and extensibility:** package management, registries, plugins, adapters, build outputs, release workflows, and deployment integrations.
+- **Long-term targets:** server, edge, CLI/TUI, games, graphics-heavy applications, embedded and IoT environments, and additional device categories where technically viable.
 
-1. **Language independence:** neither edition is a wrapper or prerequisite for the other.
-2. **Capability parity:** equivalent product capabilities and behavioral contracts across editions, with idiomatic APIs where appropriate.
-3. **Modularity:** users can adopt only the layers they need.
-4. **Standards first:** prefer established web, networking, accessibility, and platform standards over proprietary reinvention.
-5. **Explicit trade-offs:** document performance, binary size, portability, maturity, and platform limitations.
-6. **Predictability:** stable conventions, clear diagnostics, migration guides, and deliberate compatibility policies.
-7. **AI-readable engineering:** machine-readable specifications, small packages, examples, deterministic tests, and clear repository conventions—without treating generated code as automatically correct.
-8. **Open development:** public decisions, reproducible benchmarks, transparent roadmap, and community feedback.
+These are planned capability areas, not a claim that every feature or platform is implemented today. Support and maturity will be stated per edition and target.
 
-## Repository layout
+## Engineering principles
 
-```text
-.
-├── editions/
-│   ├── rust/             # Independent Rust workspace
-│   └── typescript/       # Independent TypeScript workspace
-├── specs/                # Language-neutral contracts and conformance cases
-├── tools/                # Repository, parity, and release tooling
-├── examples/             # End-to-end examples for both editions
-├── docs/
-│   ├── architecture/
-│   ├── decisions/
-│   └── research/
-└── .github/
-    ├── ISSUE_TEMPLATE/
-    └── PULL_REQUEST_TEMPLATE.md
-```
+1. **Complete independence:** each edition must be usable end-to-end without the other.
+2. **Equivalent outcomes:** prioritize comparable user-facing capabilities and behavior, not shared internals.
+3. **Purpose-built architecture:** choose the best architecture for each language and target instead of forcing artificial symmetry.
+4. **Quality over shortcuts:** avoid reducing Kian to a thin wrapper around a collection of unrelated frameworks.
+5. **Explicit host boundaries:** distinguish Kian-owned code from unavoidable platform facilities and external services.
+6. **Modularity:** developers should be able to adopt the layers they need.
+7. **Standards and interoperability:** use established platform and protocol standards where appropriate.
+8. **Evidence-based claims:** performance, security, compatibility, and platform support require reproducible validation.
+9. **Open development:** document decisions, limitations, roadmap changes, and contribution expectations.
 
-The implementation directories will be populated incrementally. The repository is intentionally not pretending that planned packages already exist.
+## Repository organization
 
-## Research and architecture
+The Rust and TypeScript editions may have entirely different internal structures. The repository will keep their implementation boundaries explicit. Any top-level organization is for project navigation and governance only; it must not imply shared implementation infrastructure.
 
-- [Product requirements](docs/product-requirements.md)
-- [Competitive landscape](docs/research/competitive-landscape.md)
-- [Competitor dossiers](docs/research/competitor-dossiers.md)
-- [Developer feedback and AI-assisted development](docs/research/developer-feedback-and-ai.md)
-- [Research methodology and evidence policy](docs/research/methodology.md)
-- [Architecture overview](docs/architecture/overview.md)
-- [Independent editions](docs/architecture/dual-edition-model.md)
-- [Platform capability matrix](docs/architecture/platform-matrix.md)
-- [Architecture decision 0001: independent editions](docs/decisions/0001-independent-editions.md)
-- [Roadmap](ROADMAP.md)
+## Development status
 
-## Current status
+Kian is an early-stage project. Its current work is focused on research, product definition, architecture decisions, feasibility, and planning the first independently useful vertical slice for each edition.
 
-Kian is at the foundation stage. The immediate work is to turn the vision into testable contracts, define the minimum vertical slice for each edition, validate platform assumptions, and only then begin implementation.
-
-No performance, compatibility, security, or platform-support claims should be treated as established until they are backed by reproducible tests and published evidence.
+A roadmap item is not a shipped feature. No performance, security, compatibility, or platform-parity claim should be treated as proven without implementation and reproducible evidence.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Early contributions are especially useful in architecture review, competitor research, platform feasibility, specification design, and small proof-of-concept experiments.
+Contributions are welcome in research, architecture review, feasibility analysis, documentation review, issue discussion, and—once implementation areas are ready—code and tests.
 
-## Security
-
-Please report suspected vulnerabilities privately. See [SECURITY.md](SECURITY.md).
+Before proposing a cross-edition abstraction, contributors should remember the independence rule: equivalent outcomes are desired; shared internals are not.
 
 ## License
 
-Kian is licensed under the [Apache License 2.0](LICENSE). You may use, modify, and redistribute the project, including in commercial products, subject to the license terms. The license includes an explicit patent grant and requires preservation of applicable notices and notices of modified files.
+See [LICENSE](LICENSE) for the applicable terms.
