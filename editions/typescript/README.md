@@ -16,10 +16,22 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
-**Pre-implementation / architecture and feasibility work.** The first milestone is a small, independently installable and buildable vertical slice.
+**Slice 1 — kernel skeleton (2026-12-16).** `packages/core` (`@kian/core`): structured
+errors (`config.invalid`, `route.not_found`, `route.method_not_allowed`, `route.duplicate`,
+`app.invalid_state`, `handler.error`), validated config (`name` required, `logLevel`
+default `info`, `shutdownTimeoutMs` default `5000`, unknown keys rejected), leveled
+structured logger with injectable sink, app lifecycle
+(`created -> configured -> running -> stopping -> stopped`, idempotent `stop()`), and an
+in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host.
 
 ## Development
 
-Edition-specific setup and commands will be documented here when the initial toolchain is selected.
+```sh
+cd editions/typescript/packages/core
+npm install   # dev-only: typescript + @types/node
+npm test      # node:test, 11 tests
+npm run typecheck
+node examples/demo.ts   # 200 {"id":"42"}
+```
 
 See the repository [README](../../README.md) for product context.

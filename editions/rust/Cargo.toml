@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/kian-core"]
+resolver = "2"

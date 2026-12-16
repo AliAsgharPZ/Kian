@@ -16,10 +16,21 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
-**Pre-implementation / architecture and feasibility work.** The first milestone is a small, independently installable and buildable vertical slice.
+**Slice 1 — kernel skeleton (2026-12-16).** `crates/kian-core`: structured errors
+(`config.invalid`, `route.not_found`, `route.method_not_allowed`, `route.duplicate`,
+`app.invalid_state`, `handler.error`), validated config (`name` required, `logLevel`
+default `info`, `shutdownTimeoutMs` default `5000`), leveled structured logger with
+injectable sink, app lifecycle (`created -> configured -> running -> stopping -> stopped`,
+idempotent `stop()`), and an in-memory router (`/users/:id` params). Zero external crates.
 
 ## Development
 
-Edition-specific setup and commands will be documented here when the initial toolchain is selected.
+```sh
+cd editions/rust
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+cargo run --example demo   # 200 {"id":"42"}
+```
 
 See the repository [README](../../README.md) for product context.

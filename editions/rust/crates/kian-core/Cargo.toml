@@ -1,0 +1,8 @@
+[package]
+name = "kian-core"
+version = "0.0.1"
+edition = "2021"
+description = "Kian kernel (Rust edition): lifecycle, config, structured errors, logging, in-memory router. Zero dependencies."
+license = "Apache-2.0"
+
+[dependencies]
