@@ -61,6 +61,7 @@ export class Schema<T> {
       if (seen.has(node)) throw schemaInvalid("schema definition must not be cyclic");
       seen.add(node);
       for (const value of Object.values(node)) freeze(value);
+      seen.delete(node);
       Object.freeze(node);
     };
     freeze(def);

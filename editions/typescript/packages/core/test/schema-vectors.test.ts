@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { KianError, s, validate, type Schema } from "../src/index.ts";
+import { KianError, Schema, s, validate, type Schema as SchemaType } from "../src/index.ts";
 
 /**
  * Shared slice-2 vectors (Leader locks 262/266/275, from FireFox's table
@@ -14,7 +14,7 @@ import { KianError, s, validate, type Schema } from "../src/index.ts";
 
 type Err = [string, string, string, string];
 
-function errors(schema: Schema<unknown>, value: unknown): Err[] {
+function errors(schema: SchemaType<unknown>, value: unknown): Err[] {
   const result = validate(schema, value);
   assert.equal(result.ok, false, `expected failure for ${JSON.stringify(value)}`);
   return result.ok
@@ -22,7 +22,7 @@ function errors(schema: Schema<unknown>, value: unknown): Err[] {
     : result.errors.map((e) => [e.path, e.code, e.expected, e.received] as Err);
 }
 
-function value<T>(schema: Schema<T>, input: unknown): T {
+function value<T>(schema: SchemaType<T>, input: unknown): T {
   const result = validate(schema, input);
   assert.equal(result.ok, true, `expected success for ${JSON.stringify(input)}`);
   if (!result.ok) throw new Error("unreachable");
@@ -107,10 +107,21 @@ test("vectors: dangerous and empty field names are legal", () => {
   assert.equal(out["__proto__"], "x");
   assert.equal(out[""], "empty");
   assert.equal(Object.getPrototypeOf(out), Object.prototype);
-  // undeclared dangerous name is a plain unknown_field
+  // all four are own enumerable data properties; nothing polluted
+  assert.deepEqual(Object.keys(out).sort(), ["", "__proto__", "constructor", "prototype"]);
+  assert.equal(({} as Record<string, unknown>)["x"], undefined);
+  // undeclared dangerous/empty names are plain unknown_field, sorted
   assert.deepEqual(
-    errors(s.object({ a: s.string() }), JSON.parse('{"a":"x","__proto__":1}')),
-    [["__proto__", "validation.unknown_field", "a declared field", "number"]],
+    errors(
+      s.object({ a: s.string() }),
+      JSON.parse('{"a":"x","__proto__":1,"constructor":2,"prototype":3,"":4}'),
+    ),
+    [
+      ["", "validation.unknown_field", "a declared field", "number"],
+      ["__proto__", "validation.unknown_field", "a declared field", "number"],
+      ["constructor", "validation.unknown_field", "a declared field", "number"],
+      ["prototype", "validation.unknown_field", "a declared field", "number"],
+    ],
   );
 });
 
@@ -191,6 +202,12 @@ test("vectors: schema.invalid at construction", () => {
     () => s.string().nullable().default(7 as never),
     // TS-only: unknown options
     () => s.string({ minlength: 1 } as never),
+    // TS-only (V4.3): cyclic schema definition; unrepresentable in Rust
+    () => {
+      const def: Record<string, unknown> = { kind: "array" };
+      def["item"] = def;
+      return new Schema(def as never);
+    },
     () => s.number({ minimum: 1 } as never),
     () => s.array(s.string(), { max: 1 } as never),
   ];
@@ -200,6 +217,14 @@ test("vectors: schema.invalid at construction", () => {
       (err: unknown) => err instanceof KianError && err.code === "schema.invalid",
     );
   }
+});
+
+test("vectors: shared sub-schema reuse is not cyclic", () => {
+  const shared = s.string();
+  assert.deepEqual(value(s.object({ a: shared, b: shared }), { a: "x", b: "y" }), {
+    a: "x",
+    b: "y",
+  });
 });
 
 test("vectors: schema snapshot/freeze — later mutation has no effect", () => {
@@ -215,7 +240,7 @@ test("vectors: schema snapshot/freeze — later mutation has no effect", () => {
     ["", "validation.enum", 'one of "a"|"b"', "string"],
   ]);
 
-  const fields: Record<string, Schema<unknown>> = { a: s.string() };
+  const fields: Record<string, SchemaType<unknown>> = { a: s.string() };
   const objectSchema = s.object(fields);
   fields.b = s.string();
   assert.deepEqual(value(objectSchema, { a: "x" }), { a: "x" });
@@ -228,6 +253,15 @@ test("vectors: schema snapshot/freeze — later mutation has no effect", () => {
   assert.deepEqual(first, { cfg: { tags: ["x"] } });
   first.cfg.tags.push("used");
   assert.deepEqual(value(withDefault, {}), { cfg: { tags: ["x"] } });
+
+  // array default directly: push on the source after construction is unseen
+  const fallbackTags = ["x"];
+  const tagsSchema = s.object({ tags: s.array(s.string()).default(fallbackTags) });
+  fallbackTags.push("mutated");
+  const firstTags = value(tagsSchema, {}) as { tags: string[] };
+  assert.deepEqual(firstTags, { tags: ["x"] });
+  firstTags.tags.push("used");
+  assert.deepEqual(value(tagsSchema, {}), { tags: ["x"] });
 });
 
 test("vectors: optional/default/null semantics", () => {
@@ -271,6 +305,12 @@ test("vectors: arrays — length plus item errors, index order", () => {
   const optionalItems = value(s.array(s.string().optional()), sparse) as unknown[];
   assert.equal(optionalItems.length, 3);
   assert.equal(optionalItems[1], undefined);
+  // TS-only (V5.8): non-index property on an array is ignored
+  const withExtra = ["a"] as string[] & { extra?: number };
+  withExtra.extra = 1;
+  const cleaned = value(s.array(s.string()), withExtra) as string[];
+  assert.deepEqual(cleaned, ["a"]);
+  assert.equal(cleaned.length, 1);
 });
 
 test("vectors: error order depth-first, unknown sorted by code point", () => {
@@ -307,6 +347,10 @@ test("vectors: input domain — plain objects only, non-JSON is type error", () 
   ]);
   assert.deepEqual(errors(s.object({ a: s.string() }), new Date(0)), [
     ["", "validation.type", "object", "object"],
+  ]);
+  // raw JSON text is a string, never parsed into an object
+  assert.deepEqual(errors(s.object({ a: s.string() }), '{"a":"x"}'), [
+    ["", "validation.type", "object", "string"],
   ]);
   const nullProto = Object.create(null) as Record<string, unknown>;
   nullProto.a = "x";

@@ -174,17 +174,44 @@ fn vectors_dangerous_and_empty_field_names_are_legal() {
     ]);
     assert_eq!(validate(&schema, &input).unwrap(), input);
     let schema = Schema::object(vec![("a", Schema::string())]).unwrap();
+    // Undeclared dangerous/empty names are plain unknown_field, sorted.
     assert_eq!(
         errors(
             &schema,
-            &obj(vec![("a", Value::from("x")), ("__proto__", Value::from(1))])
+            &obj(vec![
+                ("a", Value::from("x")),
+                ("__proto__", Value::from(1)),
+                ("constructor", Value::from(2)),
+                ("prototype", Value::from(3)),
+                ("", Value::from(4)),
+            ])
         ),
-        vec![err(
-            "__proto__",
-            "validation.unknown_field",
-            "a declared field",
-            "number"
-        )]
+        vec![
+            err("", "validation.unknown_field", "a declared field", "number"),
+            err(
+                "__proto__",
+                "validation.unknown_field",
+                "a declared field",
+                "number"
+            ),
+            err(
+                "constructor",
+                "validation.unknown_field",
+                "a declared field",
+                "number"
+            ),
+            err(
+                "prototype",
+                "validation.unknown_field",
+                "a declared field",
+                "number"
+            ),
+        ]
+    );
+    // Raw JSON text is a string, never parsed into an object.
+    assert_eq!(
+        errors(&schema, &Value::from("{\"a\":\"x\"}")),
+        vec![err("", "validation.type", "object", "string")]
     );
 }
 
