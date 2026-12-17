@@ -16,6 +16,8 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slice 2 — schema & validation (2026-12-17).** `Schema::string/number/integer/boolean/enumeration/array/object` + `optional()/nullable()/default()`, `validate()` collects every field error (`validation.required|type|enum|range|length|unknown_field`, deterministic order, unknown fields rejected, no coercion, string length in code points), `parse()` returns one `validation.failed`; invalid schemas fail at construction with `schema.invalid`. Input/output is the kernel `Value` enum (adapters convert at the boundary). 20 tests.
+
 **Slice 1 — kernel skeleton (2026-12-16).** `crates/kian-core`: structured errors
 (`config.invalid`, `route.not_found`, `route.method_not_allowed`, `route.duplicate`,
 `app.invalid_state`, `handler.error`), validated config (`name` required, `logLevel`

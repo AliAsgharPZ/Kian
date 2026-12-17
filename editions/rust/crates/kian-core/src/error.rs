@@ -9,6 +9,8 @@ pub enum ErrorCode {
     RouteDuplicate,
     AppInvalidState,
     HandlerError,
+    ValidationFailed,
+    SchemaInvalid,
 }
 
 impl ErrorCode {
@@ -20,6 +22,8 @@ impl ErrorCode {
             ErrorCode::RouteDuplicate => "route.duplicate",
             ErrorCode::AppInvalidState => "app.invalid_state",
             ErrorCode::HandlerError => "handler.error",
+            ErrorCode::ValidationFailed => "validation.failed",
+            ErrorCode::SchemaInvalid => "schema.invalid",
         }
     }
 }

@@ -14,3 +14,13 @@ export {
   type KianResponse,
 } from "./router.ts";
 export { App, createApp, type AppState, type CreateAppOptions } from "./app.ts";
+export {
+  Schema,
+  s,
+  validate,
+  parse,
+  type FieldError,
+  type FieldErrorCode,
+  type Infer,
+  type ValidationResult,
+} from "./schema.ts";

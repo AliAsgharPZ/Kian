@@ -16,6 +16,8 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slice 2 — schema & validation (2026-12-17).** `s.string/number/integer/boolean/enum/array/object` + `optional()/nullable()/default()`, `validate()` collects every field error (`validation.required|type|enum|range|length|unknown_field`, deterministic order, unknown fields rejected, no coercion, string length in code points), `parse()` throws one `validation.failed`; invalid schemas fail at construction with `schema.invalid`. `Infer<typeof schema>` gives the typed value. 20 tests.
+
 **Slice 1 — kernel skeleton (2026-12-16).** `packages/core` (`@kian/core`): structured
 errors (`config.invalid`, `route.not_found`, `route.method_not_allowed`, `route.duplicate`,
 `app.invalid_state`, `handler.error`), validated config (`name` required, `logLevel`
@@ -29,7 +31,7 @@ in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host
 ```sh
 cd editions/typescript/packages/core
 npm install   # dev-only: typescript + @types/node
-npm test      # node:test, 11 tests
+npm test      # node:test, 20 tests
 npm run typecheck
 node examples/demo.ts   # 200 {"id":"42"}
 ```

@@ -4,7 +4,9 @@ export type ErrorCode =
   | "route.method_not_allowed"
   | "route.duplicate"
   | "app.invalid_state"
-  | "handler.error";
+  | "handler.error"
+  | "validation.failed"
+  | "schema.invalid";
 
 export interface KianErrorOptions {
   cause?: unknown;
