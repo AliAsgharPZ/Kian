@@ -52,6 +52,18 @@ export class Schema<T> {
   readonly def: SchemaKind;
 
   constructor(def: SchemaKind) {
+    // Deep snapshot/freeze at construction (lock 266): later mutation of
+    // the definition, options, or default value must not affect the schema.
+    // A cyclic definition is schema.invalid.
+    const seen = new Set<object>();
+    const freeze = (node: unknown): void => {
+      if (typeof node !== "object" || node === null) return;
+      if (seen.has(node)) throw schemaInvalid("schema definition must not be cyclic");
+      seen.add(node);
+      for (const value of Object.values(node)) freeze(value);
+      Object.freeze(node);
+    };
+    freeze(def);
     this.def = def;
   }
 
@@ -70,7 +82,13 @@ export class Schema<T> {
         `default value does not satisfy the schema (${check.errors[0]?.code ?? "invalid"})`,
       );
     }
-    return new Schema({ kind: "default", inner: this as Schema<unknown>, value });
+    let snapshot: T;
+    try {
+      snapshot = structuredClone(value);
+    } catch {
+      throw schemaInvalid("default value must be JSON-like data");
+    }
+    return new Schema({ kind: "default", inner: this as Schema<unknown>, value: snapshot });
   }
 }
 
@@ -94,8 +112,15 @@ function checkBounds(min: number | undefined, max: number | undefined, what: str
   }
 }
 
+function checkOptions(options: object, allowed: readonly string[], what: string): void {
+  for (const key of Object.keys(options)) {
+    if (!allowed.includes(key)) throw schemaInvalid(`unknown ${what} option "${key}"`);
+  }
+}
+
 export const s = {
   string(options: { minLength?: number; maxLength?: number } = {}): Schema<string> {
+    checkOptions(options, ["minLength", "maxLength"], "string");
     checkBounds(options.minLength, options.maxLength, "string length");
     return new Schema({ kind: "string", ...options });
   },
@@ -124,6 +149,7 @@ export const s = {
     item: Schema<T>,
     options: { minItems?: number; maxItems?: number } = {},
   ): Schema<T[]> {
+    checkOptions(options, ["minItems", "maxItems"], "array");
     checkBounds(options.minItems, options.maxItems, "array length");
     return new Schema({ kind: "array", item: item as Schema<unknown>, ...options });
   },
@@ -132,9 +158,6 @@ export const s = {
     fields: F,
   ): Schema<{ [K in keyof F]: Infer<F[K]> }> {
     const entries = Object.entries(fields) as [string, Schema<unknown>][];
-    for (const [name] of entries) {
-      if (name === "") throw schemaInvalid("object field names must be non-empty");
-    }
     return new Schema({ kind: "object", fields: entries });
   },
 };
@@ -143,6 +166,7 @@ function numberSchema(
   integer: boolean,
   options: { min?: number; max?: number },
 ): Schema<number> {
+  checkOptions(options, ["min", "max"], "number");
   for (const bound of [options.min, options.max]) {
     if (bound !== undefined && !Number.isFinite(bound)) {
       throw schemaInvalid("number bounds must be finite");
@@ -157,11 +181,28 @@ function numberSchema(
   return new Schema({ kind: "number", integer, ...options });
 }
 
+/** No lone surrogates (lock 266); manual scan, no lib dependency. */
+function isWellFormed(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      i++;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function typeName(value: unknown): string {
   if (value === null) return "null";
   if (value === undefined) return "missing";
   if (Array.isArray(value)) return "array";
-  return typeof value;
+  const t = typeof value;
+  // Canonical received only (lock 262); non-JSON values still fail type.
+  return t === "string" || t === "number" || t === "boolean" ? t : "object";
 }
 
 function expectedOf(def: SchemaKind): string {
@@ -202,6 +243,17 @@ function compareScalars(a: string, b: string): number {
   return ai.length - bi.length;
 }
 
+/** Assign as an own enumerable data property, so "__proto__" etc. are
+ * plain fields and never pollute the prototype (lock 266). */
+function setOwn(out: Record<string, unknown>, name: string, value: unknown): void {
+  Object.defineProperty(out, name, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 type Outcome = { ok: true; value: unknown } | { ok: false };
 
 function run(
@@ -226,7 +278,9 @@ function run(
         ? run(def.inner, structuredClone(def.value), path, errors)
         : run(def.inner, value, path, errors);
     case "string": {
-      if (typeof value !== "string") return fail("validation.type", "string", value);
+      if (typeof value !== "string" || !isWellFormed(value)) {
+        return fail("validation.type", "string", value);
+      }
       const length = [...value].length;
       if (def.minLength !== undefined && length < def.minLength) {
         return fail("validation.length", `string with at least ${def.minLength} characters`, value);
@@ -255,7 +309,9 @@ function run(
         ? { ok: true, value }
         : fail("validation.type", "boolean", value);
     case "enum": {
-      if (typeof value !== "string") return fail("validation.type", expectedOf(def), value);
+      if (typeof value !== "string" || !isWellFormed(value)) {
+        return fail("validation.type", expectedOf(def), value);
+      }
       return def.values.includes(value)
         ? { ok: true, value }
         : fail("validation.enum", expectedOf(def), value);
@@ -272,11 +328,33 @@ function run(
         ok = false;
       }
       const out: unknown[] = [];
-      value.forEach((item, index) => {
-        const result = run(def.item, item, `${path}[${index}]`, errors);
+      for (let index = 0; index < value.length; index++) {
+        const itemPath = `${path}[${index}]`;
+        if (!(index in value)) {
+          // Sparse hole = missing (lock 266): optional/default apply,
+          // otherwise validation.required at this index.
+          const kind = def.item.def.kind;
+          if (kind === "optional") {
+            out.push(undefined);
+          } else if (kind === "default") {
+            const result = run(def.item, undefined, itemPath, errors);
+            if (result.ok) out.push(result.value);
+            else ok = false;
+          } else {
+            errors.push({
+              path: itemPath,
+              code: "validation.required",
+              expected: expectedOf(def.item.def),
+              received: "missing",
+            });
+            ok = false;
+          }
+          continue;
+        }
+        const result = run(def.item, value[index], itemPath, errors);
         if (result.ok) out.push(result.value);
         else ok = false;
-      });
+      }
       return ok ? { ok: true, value: out } : { ok: false };
     }
     case "object": {
@@ -302,7 +380,7 @@ function run(
           if (kind === "optional") continue;
           if (kind === "default") {
             const result = run(fieldSchema, undefined, fieldPath, errors);
-            if (result.ok) out[name] = result.value;
+            if (result.ok) setOwn(out, name, result.value);
             else ok = false;
             continue;
           }
@@ -317,7 +395,7 @@ function run(
         }
         const result = run(fieldSchema, raw[name], fieldPath, errors);
         if (result.ok) {
-          if (result.value !== undefined) out[name] = result.value;
+          if (result.value !== undefined) setOwn(out, name, result.value);
         } else ok = false;
       }
       const unknown = Object.keys(raw)

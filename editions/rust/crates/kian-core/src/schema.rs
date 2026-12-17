@@ -306,11 +306,6 @@ impl Schema {
     pub fn object(fields: Vec<(&str, Schema)>) -> Result<Self> {
         let mut seen: Vec<&str> = Vec::new();
         for (name, _) in &fields {
-            if name.is_empty() {
-                return Err(schema_invalid(
-                    "object field names must be non-empty".to_string(),
-                ));
-            }
             if seen.contains(name) {
                 return Err(schema_invalid(format!(
                     "object field \"{name}\" is declared twice"
@@ -370,7 +365,7 @@ impl Schema {
                 "one of {}",
                 values
                     .iter()
-                    .map(|v| format!("\"{v}\""))
+                    .map(|v| json_string(v))
                     .collect::<Vec<_>>()
                     .join("|")
             ),
@@ -407,10 +402,40 @@ fn check_number_range(min: Option<f64>, max: Option<f64>) -> Result<()> {
     Ok(())
 }
 
-/// Match the TypeScript edition's number formatting in messages ("0", "1.5").
+/// JSON string literal, matching JSON.stringify in the TS edition.
+fn json_string(v: &str) -> String {
+    let mut out = String::from("\"");
+    for c in v.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Match JS Number-to-string in messages, character for character
+/// (lock 266): decimal in [1e-6, 1e21), exponent outside, -0 as "0".
 fn fmt_num(n: f64) -> String {
-    if n == n.trunc() && n.abs() < 1e15 {
-        format!("{}", n as i64)
+    if n == 0.0 {
+        return "0".to_string();
+    }
+    let abs = n.abs();
+    if abs >= 1e21 || abs < 1e-6 {
+        // Rust {:e} gives "1e21" / "1.5e-7"; JS gives "1e+21" / "1.5e-7".
+        let raw = format!("{n:e}");
+        match raw.split_once('e') {
+            Some((mantissa, exp)) if !exp.starts_with('-') => format!("{mantissa}e+{exp}"),
+            _ => raw,
+        }
+    } else if n == n.trunc() {
+        format!("{n:.0}")
     } else {
         format!("{n}")
     }
@@ -466,6 +491,17 @@ fn run(
         },
         Kind::Nullable(inner) => match value {
             Some(Value::Null) => Some(Value::Null),
+            // Missing is not null: required, with "or null" in expected.
+            None => {
+                fail(
+                    errors,
+                    path,
+                    FieldErrorCode::Required,
+                    schema.expected(),
+                    "missing",
+                );
+                None
+            }
             other => run(inner, other, path, errors),
         },
         kind => {
