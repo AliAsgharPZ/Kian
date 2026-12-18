@@ -1169,3 +1169,74 @@ fn locks_failed_bind_logs_nothing() {
     );
     server.stop().expect("stop");
 }
+
+// Locks 9-10: pre-header-block rejection mapping (diagnosable causes
+// keep their locked code/message; undiagnosable -> generic malformed)
+// and raw non-ASCII bytes in the request-target.
+#[test]
+fn locks_9_10_pre_header_block_mapping_and_non_ascii_target() {
+    let mut app = quiet_app();
+    app.router_mut()
+        .get("/x", |_| Ok(Response::json(200, "{\"ok\":true}")))
+        .expect("register");
+    let server = serve(app);
+    let malformed =
+        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Malformed HTTP request.\"}}";
+    let too_large =
+        "{\"error\":{\"code\":\"http.headers_too_large\",\"message\":\"Request headers are too large.\"}}";
+
+    // Lock 9: header overflow before CRLFCRLF -> its own locked 431,
+    // exact body, without waiting for the blank line or the timeout.
+    let mut overflow = b"GET /x HTTP/1.1\r\nHost: a\r\nX-Pad: ".to_vec();
+    overflow.extend(std::iter::repeat_n(b'a', 20_000));
+    let res = raw_request(server.port(), &overflow);
+    assert_eq!(res.status, 431, "overflow before CRLFCRLF");
+    assert_eq!(res.body, too_large, "overflow before CRLFCRLF");
+
+    // Lock 9: the 101st complete header line before CRLFCRLF -> 431.
+    let mut many = b"GET /x HTTP/1.1\r\nHost: a\r\n".to_vec();
+    for i in 0..100 {
+        many.extend_from_slice(format!("X-H{i}: v\r\n").as_bytes());
+    }
+    let res = raw_request(server.port(), &many);
+    assert_eq!(res.status, 431, "101st header before CRLFCRLF");
+    assert_eq!(res.body, too_large, "101st header before CRLFCRLF");
+
+    // Lock 9: broken request line before CRLFCRLF -> generic malformed,
+    // exact body, answered immediately (socket stays open on our side).
+    let res = raw_request(server.port(), b"GARBAGE\r\nHost: a\r\n");
+    assert_eq!(res.status, 400, "broken request line before CRLFCRLF");
+    assert_eq!(res.body, malformed, "broken request line before CRLFCRLF");
+
+    // Lock 10: raw UTF-8 bytes in the target -> exact malformed, both
+    // with a complete head and before CRLFCRLF; an unknown method does
+    // not outrank it. Percent-encoded target is unaffected (404 here).
+    let res = raw_request(
+        server.port(),
+        "GET /café HTTP/1.1\r\nHost: a\r\n\r\n".as_bytes(),
+    );
+    assert_eq!(res.status, 400, "raw UTF-8 target");
+    assert_eq!(res.body, malformed, "raw UTF-8 target");
+
+    let res = raw_request(
+        server.port(),
+        "GET /café HTTP/1.1\r\nHost: a\r\n".as_bytes(),
+    );
+    assert_eq!(res.status, 400, "raw UTF-8 target before CRLFCRLF");
+    assert_eq!(res.body, malformed, "raw UTF-8 target before CRLFCRLF");
+
+    let res = raw_request(server.port(), b"GET /caf\xe9 HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert_eq!(res.status, 400, "raw 0xe9 target byte");
+    assert_eq!(res.body, malformed, "raw 0xe9 target byte");
+
+    let res = raw_request(
+        server.port(),
+        "BREW /café HTTP/1.1\r\nHost: a\r\n\r\n".as_bytes(),
+    );
+    assert_eq!(res.status, 400, "unknown method + raw UTF-8 target");
+    assert_eq!(res.body, malformed, "unknown method + raw UTF-8 target");
+
+    let res = raw_request(server.port(), b"GET /caf%C3%A9 HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert_eq!(res.status, 404, "percent-encoded target unaffected");
+    server.stop().expect("stop");
+}

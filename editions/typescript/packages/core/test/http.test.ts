@@ -1039,3 +1039,70 @@ test("http locks: stopped log fields, second stop logs nothing, failed bind logs
   assert.deepEqual(stopped[0]?.fields, { host: "127.0.0.1", port: server.port });
   app.stop();
 });
+
+test("http locks 9-10: pre-header-block mapping, non-ASCII target", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/x", () => jsonResponse(200, { ok: true }));
+  });
+  await withServer(app, {}, async (server) => {
+    const malformed = errorJson("http.bad_request", "Malformed HTTP request.");
+    const tooLarge = errorJson(
+      "http.headers_too_large",
+      "Request headers are too large.",
+    );
+
+    // Lock 9: header overflow before CRLFCRLF -> its own locked 431,
+    // exact body, without waiting for the blank line or the timeout.
+    const overflow = await rawRequest(
+      server.port,
+      `GET /x HTTP/1.1\r\nHost: a\r\nX-Pad: ${"a".repeat(20000)}`,
+    );
+    assert.equal(overflow.status, 431, "overflow before CRLFCRLF");
+    assert.equal(overflow.body, tooLarge, "overflow before CRLFCRLF");
+
+    // Lock 9: the 101st complete header line before CRLFCRLF -> 431.
+    const manyHeaders =
+      "GET /x HTTP/1.1\r\nHost: a\r\n" +
+      Array.from({ length: 100 }, (_, i) => `X-H${i}: v\r\n`).join("");
+    const tooMany = await rawRequest(server.port, manyHeaders);
+    assert.equal(tooMany.status, 431, "101st header before CRLFCRLF");
+    assert.equal(tooMany.body, tooLarge, "101st header before CRLFCRLF");
+
+    // Lock 9: broken request line before CRLFCRLF -> generic malformed,
+    // exact body, answered immediately (socket stays open on our side).
+    const broken = await rawRequest(server.port, "GARBAGE\r\nHost: a\r\n");
+    assert.equal(broken.status, 400, "broken request line before CRLFCRLF");
+    assert.equal(broken.body, malformed, "broken request line before CRLFCRLF");
+
+    // Lock 10: raw UTF-8 bytes in the target -> exact malformed, both
+    // with a complete head and before CRLFCRLF; an unknown method does
+    // not outrank it. Percent-encoded target is unaffected (404 here).
+    const rawUtf8 = Buffer.from("GET /café HTTP/1.1\r\nHost: a\r\n\r\n", "utf8");
+    const utf8 = await rawRequest(server.port, rawUtf8);
+    assert.equal(utf8.status, 400, "raw UTF-8 target");
+    assert.equal(utf8.body, malformed, "raw UTF-8 target");
+
+    const rawUtf8Partial = Buffer.from("GET /café HTTP/1.1\r\nHost: a\r\n", "utf8");
+    const utf8Partial = await rawRequest(server.port, rawUtf8Partial);
+    assert.equal(utf8Partial.status, 400, "raw UTF-8 target before CRLFCRLF");
+    assert.equal(utf8Partial.body, malformed, "raw UTF-8 target before CRLFCRLF");
+
+    const rawLatin1 = Buffer.from("GET /caf\xe9 HTTP/1.1\r\nHost: a\r\n\r\n", "latin1");
+    const latin1 = await rawRequest(server.port, rawLatin1);
+    assert.equal(latin1.status, 400, "raw 0xe9 target byte");
+    assert.equal(latin1.body, malformed, "raw 0xe9 target byte");
+
+    const unknownMethod = await rawRequest(
+      server.port,
+      Buffer.from("BREW /café HTTP/1.1\r\nHost: a\r\n\r\n", "utf8"),
+    );
+    assert.equal(unknownMethod.status, 400, "unknown method + raw UTF-8 target");
+    assert.equal(unknownMethod.body, malformed, "unknown method + raw UTF-8 target");
+
+    const encoded = await rawRequest(
+      server.port,
+      "GET /caf%C3%A9 HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert.equal(encoded.status, 404, "percent-encoded target unaffected");
+  });
+});

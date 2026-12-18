@@ -299,6 +299,51 @@ interface ConnectionState {
  * colon, Host required, at most 100 headers, ASCII header values.
  * Returns the error to send, or null when the head is acceptable.
  */
+function headersTooLarge(): ErrorSpec {
+  return {
+    status: 431,
+    code: "http.headers_too_large",
+    message: "Request headers are too large.",
+  };
+}
+
+/** Request line: token method, ASCII origin-form target (a raw byte of
+ * 0x80 or above or a control in the target is malformed — lock 10;
+ * percent-encoded targets are unaffected), HTTP/1.1 only. */
+function validateRequestLine(line: string): ErrorSpec | null {
+  const parts = line.split(" ");
+  if (parts.length !== 3 || parts.some((part) => part === "")) {
+    return badRequest();
+  }
+  if (!HEADER_NAME_TOKEN.test(parts[0] as string)) return badRequest();
+  const target = parts[1] as string;
+  for (let i = 0; i < target.length; i++) {
+    const code = target.charCodeAt(i);
+    if (code > 127 || code === 127 || code < 32) return badRequest();
+  }
+  if (parts[2] !== "HTTP/1.1") return badRequest();
+  return null;
+}
+
+/** One header line; returns the lowercased name, or null if malformed. */
+function headerLineName(line: string): string | null {
+  if (line === "" || line.startsWith(" ") || line.startsWith("\t")) {
+    return null;
+  }
+  const colon = line.indexOf(":");
+  if (colon < 0) return null;
+  const name = line.slice(0, colon);
+  if (!HEADER_NAME_TOKEN.test(name)) return null;
+  const value = line.slice(colon + 1).replace(/^[ \t]+|[ \t]+$/g, "");
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code > 127 || code === 127 || (code < 32 && code !== 9)) {
+      return null;
+    }
+  }
+  return name.toLowerCase();
+}
+
 function validateRawHead(state: ConnectionState): ErrorSpec | null {
   const raw = state.headerRaw;
   if (raw === null) return badRequest();
@@ -307,39 +352,40 @@ function validateRawHead(state: ConnectionState): ErrorSpec | null {
     return badRequest();
   }
   const lines = raw.slice(0, -4).split("\r\n");
-  const requestLine = lines[0] as string;
-  const parts = requestLine.split(" ");
-  if (parts.length !== 3 || parts.some((part) => part === "")) {
-    return badRequest();
-  }
-  if (parts[2] !== "HTTP/1.1") return badRequest();
+  const requestError = validateRequestLine(lines[0] as string);
+  if (requestError !== null) return requestError;
   const headerLines = lines.slice(1);
-  if (headerLines.length > MAX_HEADERS) {
-    return {
-      status: 431,
-      code: "http.headers_too_large",
-      message: "Request headers are too large.",
-    };
-  }
+  if (headerLines.length > MAX_HEADERS) return headersTooLarge();
   let hostSeen = false;
   for (const line of headerLines) {
-    if (line === "" || line.startsWith(" ") || line.startsWith("\t")) {
-      return badRequest();
-    }
-    const colon = line.indexOf(":");
-    if (colon < 0) return badRequest();
-    const name = line.slice(0, colon);
-    if (!HEADER_NAME_TOKEN.test(name)) return badRequest();
-    if (name.toLowerCase() === "host") hostSeen = true;
-    const value = line.slice(colon + 1).replace(/^[ \t]+|[ \t]+$/g, "");
-    for (let i = 0; i < value.length; i++) {
-      const code = value.charCodeAt(i);
-      if (code > 127 || code === 127 || (code < 32 && code !== 9)) {
-        return badRequest();
-      }
-    }
+    const name = headerLineName(line);
+    if (name === null) return badRequest();
+    if (name === "host") hostSeen = true;
   }
   if (!hostSeen) return badRequest();
+  return null;
+}
+
+/**
+ * Lock 9: before the header block completes, a diagnosable defect in a
+ * complete line maps to its own locked error (header count overflow ->
+ * 431, broken request/header line -> generic malformed) instead of
+ * waiting for the timeout or a generic parser rejection. Only complete
+ * CRLF-terminated lines are judged; a partial last line is not.
+ */
+function validatePartialHead(buffered: Buffer): ErrorSpec | null {
+  const lines = buffered.toString("latin1").split("\r\n");
+  const complete = lines.slice(0, -1);
+  if (complete.length === 0) return null;
+  const requestError = validateRequestLine(complete[0] as string);
+  if (requestError !== null) return requestError;
+  const headerLines = complete.slice(1);
+  for (let i = 0; i < headerLines.length; i++) {
+    if (i >= MAX_HEADERS) return headersTooLarge();
+    if (headerLineName(headerLines[i] as string) === null) {
+      return badRequest();
+    }
+  }
   return null;
 }
 
@@ -562,6 +608,15 @@ class KianHttpServer implements HttpServer {
       state.headerDone = true;
       state.headerTooLarge = true;
     } else {
+      // Header block incomplete: judge complete lines now (lock 9), so
+      // a broken request line or the 101st header gets its locked error
+      // immediately, not the request timeout.
+      const partialError = validatePartialHead(buffered);
+      if (partialError !== null && !state.requestSeen && !state.responded) {
+        state.headerDone = true;
+        state.headerChunks = [];
+        this.#writeError(state, partialError);
+      }
       return;
     }
     state.headerChunks = [];
@@ -1051,6 +1106,14 @@ function validateHandlerResponse(response: KianResponse): ValidatedResponse | nu
   return { status, headers: entries, body: bodyBytes };
 }
 
+/**
+ * Lock 9 mapping for rejections before the header block completes:
+ * diagnosable parser causes keep their own locked code/message (header
+ * overflow -> 431, unknown method -> 501, transfer-encoding and
+ * Content-Length defects -> their exact 400 messages); only a genuinely
+ * undiagnosable rejection falls through to generic http.bad_request,
+ * the same generic result the Rust edition gives in that case.
+ */
 function specFromClientError(err: Error): ErrorSpec {
   const code = (err as { code?: unknown }).code;
   const rawPacket = (err as { rawPacket?: unknown }).rawPacket;
@@ -1070,6 +1133,9 @@ function specFromClientError(err: Error): ErrorSpec {
     const match =
       /^([!#$%&'*+\-.^_`|~0-9A-Za-z]+) ([^ ]+) HTTP\/1\.1$/.exec(firstLine);
     if (match !== null && !SUPPORTED_METHODS.has(match[1] as string)) {
+      // Lock 10 outranks the method/target checks: a raw non-ASCII or
+      // control byte in the target is generic malformed.
+      if (validateRequestLine(firstLine) !== null) return badRequest();
       if (!(match[2] as string).startsWith("/")) {
         return badRequest('Request target must start with "/".');
       }

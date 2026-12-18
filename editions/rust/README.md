@@ -32,7 +32,7 @@ server releases the listening port. FireFox parity locks applied (exact wire
 messages, validation order, 2^31-1 option caps, strict HTTP/1.1 parser,
 handler status 200..599, absolute accept timeout, interior-mutability
 `stop(&self)`/app lifecycle so stopping is observable and concurrent).
-26 HTTP tests over real sockets, 56 tests total.
+27 HTTP tests over real sockets, 57 tests total.
 
 **Slice 2 — schema & validation (2026-12-17).** `Schema::string/number/integer/boolean/enumeration/array/object` + `optional()/nullable()/default()`, `validate()` collects every field error (`validation.required|type|enum|range|length|unknown_field`, deterministic order, unknown fields rejected, no coercion, string length in code points), `parse()` returns one `validation.failed`; invalid schemas fail at construction with `schema.invalid`. Input/output is the kernel `Value` enum (adapters convert at the boundary). 19 tests.
 

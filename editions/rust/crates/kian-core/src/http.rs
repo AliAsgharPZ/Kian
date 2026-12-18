@@ -555,6 +555,13 @@ fn read_header_block(
         if buffer.len() > MAX_HEADER_BYTES {
             return Err(headers_too_large());
         }
+        // Lock 9: judge complete lines before the header block
+        // completes, so a broken request line or the 101st header gets
+        // its locked error immediately, not the request timeout. A
+        // genuinely undiagnosable partial request still waits (and
+        // eventually gets the generic result or 408), never a more
+        // specific error than the TypeScript edition gives.
+        validate_complete_lines(&buffer)?;
         let remaining = remaining(deadline)?;
         set_read_timeout(stream, remaining);
         match stream.read(&mut chunk) {
@@ -625,6 +632,77 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
+/// Request line: token method, ASCII origin-form target (a raw byte of
+/// 0x80 or above or a control in the target is malformed — lock 10;
+/// percent-encoded targets are unaffected), HTTP/1.1 only.
+fn validate_request_line(line: &[u8]) -> std::result::Result<(), Flow> {
+    let text = std::str::from_utf8(line).map_err(|_| malformed())?;
+    let parts: Vec<&str> = text.split(' ').collect();
+    if parts.len() != 3 || parts.iter().any(|part| part.is_empty()) {
+        return Err(malformed());
+    }
+    let (method, target, version) = (parts[0], parts[1], parts[2]);
+    if !is_token(method)
+        || !target.is_ascii()
+        || target.chars().any(|c| c.is_control())
+        || version != "HTTP/1.1"
+    {
+        return Err(malformed());
+    }
+    Ok(())
+}
+
+/// One header line; returns the lowercased name. No space before the
+/// colon (it would make `name` a non-token), ASCII values only, no
+/// controls besides tab.
+fn header_line_name(line: &[u8]) -> std::result::Result<String, Flow> {
+    let text = std::str::from_utf8(line).map_err(|_| malformed())?;
+    if text.is_empty() || text.starts_with(' ') || text.starts_with('\t') {
+        return Err(malformed());
+    }
+    let Some((name, value)) = text.split_once(':') else {
+        return Err(malformed());
+    };
+    let value = value.trim_matches([' ', '\t']);
+    if !is_token(name)
+        || !value.is_ascii()
+        || value
+            .chars()
+            .any(|c| (c.is_control() && c != '\t') || c == '\u{7f}')
+    {
+        return Err(malformed());
+    }
+    Ok(name.to_ascii_lowercase())
+}
+
+/// Lock 9 early validation: complete CRLF-terminated lines already in
+/// the buffer are judged now; a partial last line is not.
+fn validate_complete_lines(buffer: &[u8]) -> std::result::Result<(), Flow> {
+    let mut lines: Vec<&[u8]> = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i + 1 < buffer.len() {
+        if buffer[i] == b'\r' && buffer[i + 1] == b'\n' {
+            lines.push(&buffer[start..i]);
+            i += 2;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    let Some((request_line, header_lines)) = lines.split_first() else {
+        return Ok(());
+    };
+    validate_request_line(request_line)?;
+    for (index, line) in header_lines.iter().enumerate() {
+        if index >= MAX_HEADERS {
+            return Err(headers_too_large());
+        }
+        header_line_name(line)?;
+    }
+    Ok(())
+}
+
 struct ParsedHead {
     method: String,
     target: String,
@@ -633,47 +711,49 @@ struct ParsedHead {
 }
 
 fn parse_header_block(block: &[u8]) -> std::result::Result<ParsedHead, Flow> {
-    let text = std::str::from_utf8(block).map_err(|_| malformed())?;
     // CRLF only (the reader already rejected bare LF/CR; re-check here so
     // the parser is strict on its own).
-    let normalized = text.replace("\r\n", "\n");
-    if normalized.contains('\r') {
-        return Err(malformed());
+    let mut lines: Vec<&[u8]> = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < block.len() {
+        if block[i] == b'\n' && (i == 0 || block[i - 1] != b'\r') {
+            return Err(malformed());
+        }
+        if block[i] == b'\r' {
+            if block.get(i + 1) != Some(&b'\n') {
+                return Err(malformed());
+            }
+            lines.push(&block[start..i]);
+            i += 2;
+            start = i;
+        } else {
+            i += 1;
+        }
     }
-    let mut lines = normalized.split('\n');
-    let request_line = lines.next().unwrap_or("");
-    let parts: Vec<&str> = request_line.split(' ').collect();
-    if parts.len() != 3 || parts.iter().any(|part| part.is_empty()) {
+    lines.push(&block[start..]);
+    let Some((request_line, header_lines)) = lines.split_first() else {
         return Err(malformed());
-    }
-    let (method, target, version) = (parts[0], parts[1], parts[2]);
-    // HTTP/1.1 only.
-    if !is_token(method) || target.chars().any(|c| c.is_control()) || version != "HTTP/1.1" {
-        return Err(malformed());
-    }
+    };
+    validate_request_line(request_line)?;
+    // Validated above: ASCII, exactly three space-separated parts.
+    let request_text = std::str::from_utf8(request_line).map_err(|_| malformed())?;
+    let mut parts = request_text.split(' ');
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("");
     let mut headers = Vec::new();
-    for line in lines {
+    for line in header_lines {
         if headers.len() >= MAX_HEADERS {
             return Err(headers_too_large());
         }
-        if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') {
-            return Err(malformed());
-        }
-        let Some((name, value)) = line.split_once(':') else {
-            return Err(malformed());
-        };
-        let value = value.trim_matches([' ', '\t']);
-        // No space before the colon (it would make `name` a non-token),
-        // ASCII header values only, no controls besides tab.
-        if !is_token(name)
-            || !value.is_ascii()
-            || value
-                .chars()
-                .any(|c| (c.is_control() && c != '\t') || c == '\u{7f}')
-        {
-            return Err(malformed());
-        }
-        headers.push((name.to_ascii_lowercase(), value.to_string()));
+        let name = header_line_name(line)?;
+        // Validated above: ASCII header line with a colon.
+        let text = std::str::from_utf8(line).map_err(|_| malformed())?;
+        let value = text
+            .split_once(':')
+            .map(|(_, value)| value.trim_matches([' ', '\t']))
+            .unwrap_or("");
+        headers.push((name, value.to_string()));
     }
     // Host is required (HTTP/1.1).
     if !headers.iter().any(|(name, _)| name == "host") {

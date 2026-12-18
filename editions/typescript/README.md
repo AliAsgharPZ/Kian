@@ -28,7 +28,7 @@ drains in-flight requests up to `shutdownTimeoutMs` then force-closes. The app m
 locks applied (exact wire messages, validation order, 2^31-1 option caps,
 strict HTTP/1.1 parser, handler status 200..599, absolute accept timeout).
 Unknown option keys, a non-string host and a port above 65535 are TS-only
-rejections. 59 tests total.
+rejections. 60 tests total.
 
 **Slice 2 — schema & validation (2026-12-17).** `s.string/number/integer/boolean/enum/array/object` + `optional()/nullable()/default()`, `validate()` collects every field error (`validation.required|type|enum|range|length|unknown_field`, deterministic order, unknown fields rejected, no coercion, string length in code points), `parse()` throws one `validation.failed`; invalid schemas fail at construction with `schema.invalid`. `Infer<typeof schema>` gives the typed value.
 
@@ -45,7 +45,7 @@ in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host
 ```sh
 cd editions/typescript/packages/core
 npm install   # dev-only: typescript + @types/node
-npm test      # node:test, 59 tests
+npm test      # node:test, 60 tests
 npm run typecheck
 node examples/demo.ts   # 200 {"id":"42"}
 ```
