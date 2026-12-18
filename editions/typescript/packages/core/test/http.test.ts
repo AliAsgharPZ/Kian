@@ -1,0 +1,759 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import net from "node:net";
+import {
+  createApp,
+  jsonResponse,
+  serve,
+  KianError,
+  type App,
+  type HttpServer,
+  type LogRecord,
+  type ServeOptions,
+} from "../src/index.ts";
+
+function makeApp(
+  setup: (app: App) => void,
+  config: { shutdownTimeoutMs?: number } = {},
+  records?: LogRecord[],
+): App {
+  const app = createApp(
+    { name: "http-test", ...config },
+    { logSink: records ? (r) => records.push(r) : () => {} },
+  );
+  setup(app);
+  app.start();
+  return app;
+}
+
+async function withServer(
+  app: App,
+  options: ServeOptions,
+  fn: (server: HttpServer, base: string) => Promise<void>,
+): Promise<void> {
+  const server = await serve(app, options);
+  try {
+    await fn(server, `http://127.0.0.1:${server.port}`);
+  } finally {
+    await server.stop();
+    if (app.state === "running") app.stop();
+  }
+}
+
+interface RawResponse {
+  status: number;
+  headers: Map<string, string>;
+  body: string;
+  raw: string;
+}
+
+function parseRaw(raw: string): RawResponse {
+  const splitAt = raw.indexOf("\r\n\r\n");
+  assert.ok(splitAt >= 0, `no header terminator in: ${JSON.stringify(raw.slice(0, 200))}`);
+  const head = raw.slice(0, splitAt);
+  const body = raw.slice(splitAt + 4);
+  const lines = head.split("\r\n");
+  const status = Number((lines[0] as string).split(" ")[1]);
+  const headers = new Map<string, string>();
+  for (const line of lines.slice(1)) {
+    const colon = line.indexOf(":");
+    const name = line.slice(0, colon).trim().toLowerCase();
+    const value = line.slice(colon + 1).trim();
+    headers.set(name, headers.has(name) ? `${headers.get(name)}, ${value}` : value);
+  }
+  return { status, headers, body, raw };
+}
+
+/** Send raw bytes and collect everything until the server closes. */
+function rawRequest(port: number, data: string | Buffer): Promise<RawResponse> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, "127.0.0.1");
+    const chunks: Buffer[] = [];
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("raw request timed out"));
+    }, 3000);
+    socket.on("connect", () => socket.write(data));
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    socket.on("close", () => {
+      clearTimeout(timer);
+      try {
+        resolve(parseRaw(Buffer.concat(chunks).toString("latin1")));
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  });
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(condition: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (condition()) return;
+    await delay(5);
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+function errorJson(code: string, message: string): string {
+  return JSON.stringify({ error: { code, message } });
+}
+
+test("http 1. GET param route over socket -> 200, JSON, content-length, connection close", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/users/:id", (req) => jsonResponse(200, { id: req.params.id }));
+  });
+  await withServer(app, {}, async (server, base) => {
+    assert.equal(server.host, "127.0.0.1");
+    assert.ok(server.port > 0);
+    assert.equal(server.state, "listening");
+    const res = await fetch(`${base}/users/42`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/json");
+    assert.equal(res.headers.get("connection"), "close");
+    const body = await res.text();
+    assert.equal(body, '{"id":"42"}');
+    assert.equal(res.headers.get("content-length"), String(Buffer.byteLength(body)));
+  });
+});
+
+test("http 2. POST body echo, lowercased header, query-string target matches", async () => {
+  const app = makeApp((a) => {
+    a.router.post("/echo", (req) =>
+      jsonResponse(200, {
+        body: req.body ?? null,
+        header: req.headers?.["x-test"] ?? null,
+        path: req.path,
+      }),
+    );
+  });
+  await withServer(app, {}, async (_server, base) => {
+    const res = await fetch(`${base}/echo?x=1&y=2`, {
+      method: "POST",
+      headers: { "X-Test": "hello", "content-type": "text/plain" },
+      body: "ping",
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      body: "ping",
+      header: "hello",
+      path: "/echo?x=1&y=2",
+    });
+  });
+});
+
+test("http 3. unknown path -> 404 exact error JSON", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/known", () => jsonResponse(200, {}));
+  });
+  await withServer(app, {}, async (_server, base) => {
+    const res = await fetch(`${base}/nope`);
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get("content-type"), "application/json");
+    assert.equal(res.headers.get("connection"), "close");
+    assert.equal(
+      await res.text(),
+      errorJson("route.not_found", "No route for GET /nope."),
+    );
+  });
+});
+
+test("http 4. wrong method -> 405 + allow header", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/thing", () => jsonResponse(200, {}));
+    a.router.delete("/thing", () => jsonResponse(200, {}));
+  });
+  await withServer(app, {}, async (_server, base) => {
+    const res = await fetch(`${base}/thing`, { method: "POST", body: "x" });
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get("allow"), "DELETE, GET");
+    const body = (await res.json()) as { error: { code: string } };
+    assert.equal(body.error.code, "route.method_not_allowed");
+  });
+});
+
+test("http 5. validation.failed -> 422; handler failure -> 500 handler.error", async () => {
+  const app = makeApp((a) => {
+    a.router.post("/validate", () => {
+      throw new KianError("validation.failed", "Validation failed.");
+    });
+    a.router.get("/boom", () => {
+      throw new Error("secret internals");
+    });
+    a.router.get("/kian-boom", () => {
+      throw new KianError("handler.error", "Handler failed.");
+    });
+  });
+  await withServer(app, {}, async (_server, base) => {
+    const invalid = await fetch(`${base}/validate`, { method: "POST", body: "{}" });
+    assert.equal(invalid.status, 422);
+    assert.equal(
+      await invalid.text(),
+      errorJson("validation.failed", "Validation failed."),
+    );
+    const boom = await fetch(`${base}/boom`);
+    assert.equal(boom.status, 500);
+    assert.equal(await boom.text(), errorJson("handler.error", "Handler failed."));
+    const kianBoom = await fetch(`${base}/kian-boom`);
+    assert.equal(kianBoom.status, 500);
+    assert.equal(await kianBoom.text(), errorJson("handler.error", "Handler failed."));
+  });
+});
+
+test("http 6. PATCH raw -> 501 http.method_not_supported", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/x", () => jsonResponse(200, {}));
+  });
+  await withServer(app, {}, async (server) => {
+    const res = await rawRequest(
+      server.port,
+      "PATCH /x HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert.equal(res.status, 501);
+    assert.equal(res.headers.get("connection"), "close");
+    assert.equal(
+      res.body,
+      errorJson("http.method_not_supported", "Method PATCH is not supported."),
+    );
+  });
+});
+
+test("http 7. malformed -> 400; chunked -> 400; invalid UTF-8 body -> 400", async () => {
+  const app = makeApp((a) => {
+    a.router.post("/echo", (req) => jsonResponse(200, { body: req.body ?? null }));
+  });
+  await withServer(app, {}, async (server) => {
+    const malformed = await rawRequest(server.port, "GARBAGE\r\n\r\n");
+    assert.equal(malformed.status, 400);
+    assert.equal(
+      malformed.body,
+      errorJson("http.bad_request", "Malformed HTTP request."),
+    );
+
+    const chunked = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n" +
+        "3\r\nabc\r\n0\r\n\r\n",
+    );
+    assert.equal(chunked.status, 400);
+    assert.equal(
+      chunked.body,
+      errorJson(
+        "http.bad_request",
+        "Chunked transfer-encoding is not supported.",
+      ),
+    );
+
+    const invalidUtf8 = await rawRequest(
+      server.port,
+      Buffer.concat([
+        Buffer.from(
+          "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\n",
+          "latin1",
+        ),
+        Buffer.from([0xff, 0xfe]),
+      ]),
+    );
+    assert.equal(invalidUtf8.status, 400);
+    assert.equal(
+      invalidUtf8.body,
+      errorJson("http.bad_request", "Request body is not valid UTF-8."),
+    );
+  });
+});
+
+test("http 8. body over maxBodyBytes -> 413 before reading body", async () => {
+  const app = makeApp((a) => {
+    a.router.post("/echo", (req) => jsonResponse(200, { body: req.body ?? null }));
+  });
+  await withServer(app, { maxBodyBytes: 4 }, async (server, base) => {
+    const res = await fetch(`${base}/echo`, { method: "POST", body: "12345" });
+    assert.equal(res.status, 413);
+    assert.equal(
+      await res.text(),
+      errorJson("http.payload_too_large", "Request body is too large."),
+    );
+    // Declared length alone triggers it: no body bytes are ever sent.
+    const declared = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 100\r\n\r\n",
+    );
+    assert.equal(declared.status, 413);
+    // Exactly at the limit is accepted.
+    const ok = await fetch(`${base}/echo`, { method: "POST", body: "1234" });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { body: "1234" });
+  });
+});
+
+test("http 9. oversized headers -> 431; header block at exactly 16384 accepted", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/x", () => jsonResponse(200, { ok: true }));
+  });
+  await withServer(app, {}, async (server) => {
+    const prefix = "GET /x HTTP/1.1\r\nHost: a\r\nX-Pad: ";
+    const suffix = "\r\n\r\n";
+    const atLimit =
+      prefix + "a".repeat(16384 - prefix.length - suffix.length) + suffix;
+    assert.equal(atLimit.length, 16384);
+    const ok = await rawRequest(server.port, atLimit);
+    assert.equal(ok.status, 200);
+
+    const overLimit =
+      prefix + "a".repeat(16385 - prefix.length - suffix.length) + suffix;
+    const over = await rawRequest(server.port, overLimit);
+    assert.equal(over.status, 431);
+    assert.equal(
+      over.body,
+      errorJson("http.headers_too_large", "Request headers are too large."),
+    );
+
+    const huge = await rawRequest(
+      server.port,
+      `GET /x HTTP/1.1\r\nHost: a\r\nX-Pad: ${"a".repeat(40000)}\r\n\r\n`,
+    );
+    assert.equal(huge.status, 431);
+
+    // Whitespace padding counts toward the header block too.
+    const padded = await rawRequest(
+      server.port,
+      `GET /x HTTP/1.1\r\nHost: a\r\nX-Pad:${" ".repeat(20000)}v\r\n\r\n`,
+    );
+    assert.equal(padded.status, 431);
+  });
+});
+
+test("http 10. bind failure, invalid options, non-running app", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/x", () => jsonResponse(200, {}));
+  });
+  const server = await serve(app, {});
+  try {
+    await assert.rejects(serve(app, { port: server.port }), (err: unknown) => {
+      assert.ok(err instanceof KianError);
+      assert.equal(err.code, "http.bind_failed");
+      assert.equal(err.message, `Failed to bind 127.0.0.1:${server.port}.`);
+      assert.equal(err.details.host, "127.0.0.1");
+      assert.equal(err.details.port, String(server.port));
+      return true;
+    });
+
+    const invalid: Array<[unknown, string]> = [
+      [{ bogus: 1 }, "bogus"],
+      [{ host: "" }, "host"],
+      [{ host: 123 }, "host"],
+      [{ port: -1 }, "port"],
+      [{ port: 65536 }, "port"],
+      [{ port: 1.5 }, "port"],
+      [{ port: "80" }, "port"],
+      [{ maxBodyBytes: 0 }, "maxBodyBytes"],
+      [{ maxBodyBytes: -5 }, "maxBodyBytes"],
+      [{ maxBodyBytes: 2.5 }, "maxBodyBytes"],
+      [{ requestTimeoutMs: 0 }, "requestTimeoutMs"],
+      [{ requestTimeoutMs: "fast" }, "requestTimeoutMs"],
+      [null, "options"],
+      [[], "options"],
+    ];
+    for (const [options, key] of invalid) {
+      await assert.rejects(serve(app, options as ServeOptions), (err: unknown) => {
+        assert.ok(err instanceof KianError);
+        assert.equal(err.code, "config.invalid");
+        assert.equal(err.details.key, key);
+        assert.ok(err.details.expected);
+        return true;
+      });
+    }
+  } finally {
+    await server.stop();
+    app.stop();
+  }
+
+  const configured = createApp({ name: "not-running" }, { logSink: () => {} });
+  await assert.rejects(serve(configured), (err: unknown) => {
+    assert.ok(err instanceof KianError);
+    assert.equal(err.code, "app.invalid_state");
+    assert.equal(err.details.action, "serve");
+    assert.equal(err.details.state, "configured");
+    return true;
+  });
+});
+
+test("http 11. graceful stop drains in-flight, idempotent, refused after stop", async () => {
+  let entered = false;
+  const app = makeApp(
+    (a) => {
+      a.router.get("/slow", async () => {
+        entered = true;
+        await delay(150);
+        return jsonResponse(200, { done: true });
+      });
+    },
+    { shutdownTimeoutMs: 2000 },
+  );
+  const server = await serve(app, {});
+  const responsePromise = fetch(`http://127.0.0.1:${server.port}/slow`);
+  await waitFor(() => entered, "handler entry");
+  const stopPromise = server.stop();
+  assert.equal(server.state, "stopping");
+  const res = await responsePromise;
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { done: true });
+  await stopPromise;
+  assert.equal(server.state, "stopped");
+  await server.stop();
+  assert.equal(server.state, "stopped");
+  // Stopping the server does not stop the app.
+  assert.equal(app.state, "running");
+  app.stop();
+
+  await assert.rejects(
+    new Promise((resolve, reject) => {
+      const socket = net.connect(server.port, "127.0.0.1");
+      socket.on("connect", () => {
+        socket.destroy();
+        resolve(undefined);
+      });
+      socket.on("error", reject);
+    }),
+    (err: unknown) => (err as NodeJS.ErrnoException).code === "ECONNREFUSED",
+  );
+});
+
+test("http 12. shutdown timeout force-closes slower handler; stop returns promptly", async () => {
+  let entered = false;
+  let finished = false;
+  const app = makeApp(
+    (a) => {
+      a.router.get("/slow", async () => {
+        entered = true;
+        await delay(400);
+        finished = true;
+        return jsonResponse(200, { done: true });
+      });
+    },
+    { shutdownTimeoutMs: 80 },
+  );
+  const server = await serve(app, {});
+  const responsePromise = fetch(`http://127.0.0.1:${server.port}/slow`).then(
+    async (res) => ({ ok: true as const, body: await res.text() }),
+    () => ({ ok: false as const, body: "" }),
+  );
+  await waitFor(() => entered, "handler entry");
+  const started = Date.now();
+  await server.stop();
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed >= 50, `stop returned too early: ${elapsed}ms`);
+  assert.ok(elapsed < 300, `stop took too long: ${elapsed}ms`);
+  assert.equal(server.state, "stopped");
+  const outcome = await responsePromise;
+  assert.equal(outcome.ok, false, "client must not get a complete response");
+  app.stop();
+  // Let the orphaned handler finish so nothing dangles past the test.
+  await waitFor(() => finished, "handler completion");
+});
+
+test("http 13. slow client (partial headers) -> 408 after requestTimeoutMs", async () => {
+  const app = makeApp((a) => {
+    a.router.post("/echo", (req) => jsonResponse(200, { body: req.body ?? null }));
+  });
+  await withServer(app, { requestTimeoutMs: 80 }, async (server) => {
+    const started = Date.now();
+    const partial = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\n",
+    );
+    assert.ok(Date.now() - started >= 50, "408 arrived before the timeout");
+    assert.equal(partial.status, 408);
+    assert.equal(
+      partial.body,
+      errorJson("http.request_timeout", "Request timed out."),
+    );
+
+    // Headers complete but body stalls: also 408.
+    const stalledBody = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nab",
+    );
+    assert.equal(stalledBody.status, 408);
+    assert.equal(
+      stalledBody.body,
+      errorJson("http.request_timeout", "Request timed out."),
+    );
+  });
+});
+
+test("http 14. invalid handler status / CRLF header -> 500 handler.error", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/status-low", () => ({ status: 99, headers: {}, body: "x" }));
+    a.router.get("/status-high", () => ({ status: 600, headers: {}, body: "x" }));
+    a.router.get("/status-float", () => ({ status: 200.5, headers: {}, body: "x" }));
+    a.router.get("/crlf-value", () => ({
+      status: 200,
+      headers: { "x-a": "ok\r\nInjected: 1" },
+      body: "x",
+    }));
+    a.router.get("/bad-name", () => ({
+      status: 200,
+      headers: { "Bad Name": "v" },
+      body: "x",
+    }));
+  });
+  await withServer(app, {}, async (_server, base) => {
+    for (const path of [
+      "/status-low",
+      "/status-high",
+      "/status-float",
+      "/crlf-value",
+      "/bad-name",
+    ]) {
+      const res = await fetch(`${base}${path}`);
+      assert.equal(res.status, 500, path);
+      assert.equal(
+        await res.text(),
+        errorJson("handler.error", "Handler failed."),
+        path,
+      );
+    }
+  });
+});
+
+test("http extra: handler headers preserved, content-length/connection overwritten, 204 empty", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/custom", () => ({
+      status: 201,
+      headers: {
+        "x-custom": "yes",
+        "content-length": "9999",
+        connection: "keep-alive",
+        "transfer-encoding": "chunked",
+      },
+      body: "hi",
+    }));
+    a.router.get("/empty", () => ({
+      status: 204,
+      headers: { "x-custom": "yes" },
+      body: "must not be sent",
+    }));
+    a.router.get("/not-modified", () => ({
+      status: 304,
+      headers: {},
+      body: "must not be sent",
+    }));
+  });
+  await withServer(app, {}, async (server, base) => {
+    const res = await fetch(`${base}/custom`);
+    assert.equal(res.status, 201);
+    assert.equal(res.headers.get("x-custom"), "yes");
+    assert.equal(res.headers.get("content-length"), "2");
+    assert.equal(res.headers.get("connection"), "close");
+    assert.equal(res.headers.get("transfer-encoding"), null);
+    assert.equal(await res.text(), "hi");
+
+    const empty = await rawRequest(
+      server.port,
+      "GET /empty HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert.equal(empty.status, 204);
+    assert.equal(empty.headers.get("content-length"), "0");
+    assert.equal(empty.headers.get("x-custom"), "yes");
+    assert.equal(empty.body, "");
+
+    const notModified = await rawRequest(
+      server.port,
+      "GET /not-modified HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert.equal(notModified.status, 304);
+    assert.equal(notModified.headers.get("content-length"), "0");
+    assert.equal(notModified.body, "");
+  });
+});
+
+test("http extra: duplicate request headers joined, body undefined without content-length", async () => {
+  const app = makeApp((a) => {
+    a.router.post("/echo", (req) =>
+      jsonResponse(200, {
+        body: req.body ?? null,
+        dup: req.headers?.["x-dup"] ?? null,
+        cookie: req.headers?.["cookie"] ?? null,
+      }),
+    );
+  });
+  await withServer(app, {}, async (server) => {
+    const res = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nX-Dup: 1\r\nX-Dup: 2\r\n" +
+        "Cookie: a=1\r\nCookie: b=2\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert.equal(res.status, 200);
+    assert.deepEqual(JSON.parse(res.body), {
+      body: null,
+      dup: "1, 2",
+      cookie: "a=1, b=2",
+    });
+  });
+});
+
+test("http extra: Expect 100-continue honored after validation", async () => {
+  const app = makeApp((a) => {
+    a.router.post("/echo", (req) => jsonResponse(200, { body: req.body ?? null }));
+  });
+  await withServer(app, { maxBodyBytes: 4 }, async (server) => {
+    const received = await new Promise<string>((resolve, reject) => {
+      const socket = net.connect(server.port, "127.0.0.1");
+      let buffer = "";
+      let sentBody = false;
+      const timer = setTimeout(() => {
+        socket.destroy();
+        reject(new Error("expect-continue session timed out"));
+      }, 3000);
+      socket.setEncoding("latin1");
+      socket.on("connect", () => {
+        socket.write(
+          "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n" +
+            "Expect: 100-continue\r\n\r\n",
+        );
+      });
+      socket.on("data", (chunk: string) => {
+        buffer += chunk;
+        if (!sentBody && buffer.includes("100 Continue")) {
+          sentBody = true;
+          socket.write("abc");
+        }
+      });
+      socket.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      socket.on("close", () => {
+        clearTimeout(timer);
+        resolve(buffer);
+      });
+    });
+    assert.ok(received.startsWith("HTTP/1.1 100 Continue\r\n\r\n"));
+    const final = parseRaw(received.slice(received.indexOf("\r\n\r\n") + 4));
+    assert.equal(final.status, 200);
+    assert.deepEqual(JSON.parse(final.body), { body: "abc" });
+
+    // Oversized declared body: 413 instead of 100 Continue.
+    const rejected = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 100\r\n" +
+        "Expect: 100-continue\r\n\r\n",
+    );
+    assert.equal(rejected.status, 413);
+  });
+});
+
+test("http extra: absolute target -> 400; unknown method and HEAD -> 501 with body", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/x", () => jsonResponse(200, {}));
+  });
+  await withServer(app, {}, async (server) => {
+    const absolute = await rawRequest(
+      server.port,
+      "GET http://example.com/x HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert.equal(absolute.status, 400);
+    assert.equal(
+      absolute.body,
+      errorJson("http.bad_request", 'Request target must start with "/".'),
+    );
+
+    const unknown = await rawRequest(
+      server.port,
+      "FOO /x HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert.equal(unknown.status, 501);
+    assert.equal(
+      unknown.body,
+      errorJson("http.method_not_supported", "Method FOO is not supported."),
+    );
+
+    const head = await rawRequest(server.port, "HEAD /x HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert.equal(head.status, 501);
+    assert.equal(
+      head.body,
+      errorJson("http.method_not_supported", "Method HEAD is not supported."),
+    );
+    assert.equal(head.headers.get("content-length"), String(head.body.length));
+  });
+});
+
+test("http extra: duplicate/invalid Content-Length -> 400", async () => {
+  const app = makeApp((a) => {
+    a.router.post("/echo", (req) => jsonResponse(200, { body: req.body ?? null }));
+  });
+  await withServer(app, {}, async (server) => {
+    const duplicate = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n" +
+        "Content-Length: 3\r\n\r\nabc",
+    );
+    assert.equal(duplicate.status, 400);
+    assert.equal(
+      duplicate.body,
+      errorJson("http.bad_request", "Invalid Content-Length."),
+    );
+
+    const invalid = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
+    );
+    assert.equal(invalid.status, 400);
+    assert.equal(
+      invalid.body,
+      errorJson("http.bad_request", "Invalid Content-Length."),
+    );
+  });
+});
+
+test("http extra: handler slower than requestTimeoutMs still completes; logs emitted", async () => {
+  const records: LogRecord[] = [];
+  const app = makeApp(
+    (a) => {
+      a.router.get("/slow", async () => {
+        await delay(200);
+        return jsonResponse(200, { done: true });
+      });
+    },
+    {},
+    records,
+  );
+  const server = await serve(app, { requestTimeoutMs: 60 });
+  try {
+    const res = await fetch(`http://127.0.0.1:${server.port}/slow`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { done: true });
+  } finally {
+    await server.stop();
+    app.stop();
+  }
+  const listening = records.find((r) => r.message === "http listening");
+  assert.ok(listening);
+  assert.equal(listening.level, "info");
+  assert.deepEqual(listening.fields, { host: "127.0.0.1", port: server.port });
+  assert.ok(records.some((r) => r.message === "http stopped" && r.level === "info"));
+});
+
+test("http extra: app stopped after serve -> 503 app.invalid_state", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/x", () => jsonResponse(200, {}));
+  });
+  const server = await serve(app, {});
+  try {
+    app.stop();
+    const res = await fetch(`http://127.0.0.1:${server.port}/x`);
+    assert.equal(res.status, 503);
+    const body = (await res.json()) as { error: { code: string } };
+    assert.equal(body.error.code, "app.invalid_state");
+  } finally {
+    await server.stop();
+  }
+});

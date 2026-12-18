@@ -6,7 +6,13 @@ export type ErrorCode =
   | "app.invalid_state"
   | "handler.error"
   | "validation.failed"
-  | "schema.invalid";
+  | "schema.invalid"
+  | "http.bad_request"
+  | "http.method_not_supported"
+  | "http.payload_too_large"
+  | "http.headers_too_large"
+  | "http.request_timeout"
+  | "http.bind_failed";
 
 export interface KianErrorOptions {
   cause?: unknown;

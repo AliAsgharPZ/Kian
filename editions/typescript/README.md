@@ -16,7 +16,17 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
-**Slice 2 — schema & validation (2026-12-17).** `s.string/number/integer/boolean/enum/array/object` + `optional()/nullable()/default()`, `validate()` collects every field error (`validation.required|type|enum|range|length|unknown_field`, deterministic order, unknown fields rejected, no coercion, string length in code points), `parse()` throws one `validation.failed`; invalid schemas fail at construction with `schema.invalid`. `Infer<typeof schema>` gives the typed value. 20 tests.
+**Slice 3 — HTTP server adapter (2026-12-18).** `serve(app, { host, port, maxBodyBytes,
+requestTimeoutMs })` on `node:http` (zero runtime dependencies): HTTP/1.1, one request
+per connection, `content-length` + `connection: close` on every response, JSON error
+bodies (`{"error":{"code","message"}}`) mapped from structured error codes
+(`http.bad_request`, `http.method_not_supported`, `http.payload_too_large`,
+`http.headers_too_large`, `http.request_timeout`, `http.bind_failed`), 1 MiB default
+body limit, 16 KiB header-block limit, `Expect: 100-continue`, graceful `stop()` that
+drains in-flight requests up to `shutdownTimeoutMs` then force-closes. The app must be
+`running` to serve; stopping the server does not stop the app. 53 tests total.
+
+**Slice 2 — schema & validation (2026-12-17).** `s.string/number/integer/boolean/enum/array/object` + `optional()/nullable()/default()`, `validate()` collects every field error (`validation.required|type|enum|range|length|unknown_field`, deterministic order, unknown fields rejected, no coercion, string length in code points), `parse()` throws one `validation.failed`; invalid schemas fail at construction with `schema.invalid`. `Infer<typeof schema>` gives the typed value.
 
 **Slice 1 — kernel skeleton (2026-12-16).** `packages/core` (`@kian/core`): structured
 errors (`config.invalid`, `route.not_found`, `route.method_not_allowed`, `route.duplicate`,
@@ -31,7 +41,7 @@ in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host
 ```sh
 cd editions/typescript/packages/core
 npm install   # dev-only: typescript + @types/node
-npm test      # node:test, 20 tests
+npm test      # node:test, 53 tests
 npm run typecheck
 node examples/demo.ts   # 200 {"id":"42"}
 ```

@@ -15,6 +15,13 @@ export {
 } from "./router.ts";
 export { App, createApp, type AppState, type CreateAppOptions } from "./app.ts";
 export {
+  serve,
+  type HttpServer,
+  type HttpServerOptions,
+  type HttpServerState,
+  type ServeOptions,
+} from "./http.ts";
+export {
   Schema,
   s,
   validate,

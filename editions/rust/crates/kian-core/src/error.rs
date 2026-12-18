@@ -11,6 +11,12 @@ pub enum ErrorCode {
     HandlerError,
     ValidationFailed,
     SchemaInvalid,
+    HttpBadRequest,
+    HttpMethodNotSupported,
+    HttpPayloadTooLarge,
+    HttpHeadersTooLarge,
+    HttpRequestTimeout,
+    HttpBindFailed,
 }
 
 impl ErrorCode {
@@ -24,6 +30,12 @@ impl ErrorCode {
             ErrorCode::HandlerError => "handler.error",
             ErrorCode::ValidationFailed => "validation.failed",
             ErrorCode::SchemaInvalid => "schema.invalid",
+            ErrorCode::HttpBadRequest => "http.bad_request",
+            ErrorCode::HttpMethodNotSupported => "http.method_not_supported",
+            ErrorCode::HttpPayloadTooLarge => "http.payload_too_large",
+            ErrorCode::HttpHeadersTooLarge => "http.headers_too_large",
+            ErrorCode::HttpRequestTimeout => "http.request_timeout",
+            ErrorCode::HttpBindFailed => "http.bind_failed",
         }
     }
 }

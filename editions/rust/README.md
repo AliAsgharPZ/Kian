@@ -16,7 +16,21 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
-**Slice 2 — schema & validation (2026-12-17).** `Schema::string/number/integer/boolean/enumeration/array/object` + `optional()/nullable()/default()`, `validate()` collects every field error (`validation.required|type|enum|range|length|unknown_field`, deterministic order, unknown fields rejected, no coercion, string length in code points), `parse()` returns one `validation.failed`; invalid schemas fail at construction with `schema.invalid`. Input/output is the kernel `Value` enum (adapters convert at the boundary). 20 tests.
+**Slice 3 — HTTP server adapter (2026-12-18).** `HttpServer::bind(Arc<App>, ServerConfig)`
+(`host` default `127.0.0.1`, `port` default `0` = OS-assigned, `max_body_bytes` default
+1048576, `request_timeout_ms` default 30000) on `std::net` only — thread per connection,
+zero external crates. HTTP/1.1, one request per connection (`connection: close`, handler
+`content-length` overwritten), GET/POST/PUT/DELETE only (other methods 501
+`http.method_not_supported`), `Content-Length` bodies only (chunked 400
+`http.bad_request`, oversized body 413 `http.payload_too_large`, oversized headers 431
+`http.headers_too_large`, slow client 408 `http.request_timeout`, bind failure
+`http.bind_failed`), errors as `{"error":{"code","message"}}` JSON (404/405 + `allow`/
+422/503/500 mapping), handler panics caught as 500 `handler.error`, invalid handler
+status/headers also 500. Graceful `stop()` (idempotent) drains in-flight requests up to
+the app's `shutdown_timeout_ms`, then force-closes remaining sockets; dropping the
+server releases the listening port. 18 HTTP tests over real sockets, 48 tests total.
+
+**Slice 2 — schema & validation (2026-12-17).** `Schema::string/number/integer/boolean/enumeration/array/object` + `optional()/nullable()/default()`, `validate()` collects every field error (`validation.required|type|enum|range|length|unknown_field`, deterministic order, unknown fields rejected, no coercion, string length in code points), `parse()` returns one `validation.failed`; invalid schemas fail at construction with `schema.invalid`. Input/output is the kernel `Value` enum (adapters convert at the boundary). 19 tests.
 
 **Slice 1 — kernel skeleton (2026-12-16).** `crates/kian-core`: structured errors
 (`config.invalid`, `route.not_found`, `route.method_not_allowed`, `route.duplicate`,
