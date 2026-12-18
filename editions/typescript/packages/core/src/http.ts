@@ -1,6 +1,5 @@
 import {
   createServer,
-  STATUS_CODES,
   type IncomingMessage,
   type Server,
   type ServerResponse,
@@ -37,6 +36,9 @@ interface ResolvedOptions {
 }
 
 const MAX_HEADER_BYTES = 16384;
+const MAX_HEADERS = 100;
+/** Caps for maxBodyBytes / requestTimeoutMs (2^31 - 1, both editions). */
+const MAX_OPTION_VALUE = 2147483647;
 const SUPPORTED_METHODS: ReadonlySet<string> = new Set(["GET", "POST", "PUT", "DELETE"]);
 const KNOWN_OPTION_KEYS: readonly string[] = [
   "host",
@@ -53,6 +55,13 @@ function invalidOption(key: string, expected: string): KianError {
   });
 }
 
+/**
+ * Validate serve options. Unknown keys, a non-string host and a port
+ * above 65535 are TS-only rejections (the Rust edition's typed
+ * ServerConfig cannot express them); every other rule is identical.
+ * Validation order in serve(): config.invalid, then app.invalid_state,
+ * then http.bind_failed.
+ */
 function validateOptions(input: unknown): ResolvedOptions {
   if (input === undefined) input = {};
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
@@ -76,17 +85,22 @@ function validateOptions(input: unknown): ResolvedOptions {
   if (
     typeof maxBodyBytes !== "number" ||
     !Number.isInteger(maxBodyBytes) ||
-    maxBodyBytes <= 0
+    maxBodyBytes <= 0 ||
+    maxBodyBytes > MAX_OPTION_VALUE
   ) {
-    throw invalidOption("maxBodyBytes", "a positive integer");
+    throw invalidOption("maxBodyBytes", "an integer between 1 and 2147483647");
   }
   const requestTimeoutMs = raw.requestTimeoutMs ?? 30000;
   if (
     typeof requestTimeoutMs !== "number" ||
     !Number.isInteger(requestTimeoutMs) ||
-    requestTimeoutMs <= 0
+    requestTimeoutMs <= 0 ||
+    requestTimeoutMs > MAX_OPTION_VALUE
   ) {
-    throw invalidOption("requestTimeoutMs", "a positive integer");
+    throw invalidOption(
+      "requestTimeoutMs",
+      "an integer between 1 and 2147483647",
+    );
   }
   return { host, port, maxBodyBytes, requestTimeoutMs };
 }
@@ -113,12 +127,46 @@ const STATUS_BY_CODE: Partial<Record<ErrorCode, number>> = {
   "http.request_timeout": 408,
 };
 
+const BAD_REQUEST_MESSAGES: ReadonlySet<string> = new Set([
+  "Malformed HTTP request.",
+  "Chunked transfer-encoding is not supported.",
+  "Transfer-encoding is not supported.",
+  "Invalid Content-Length.",
+  "Request body is not valid UTF-8.",
+  'Request target must start with "/".',
+]);
+
+/**
+ * Wire messages are normative: handler.error never leaks its cause and
+ * http.* messages are the exact contract strings; `details` never goes
+ * on the wire. Other codes (config/schema/unknown included) keep their
+ * own code and message at status 500 unless mapped above.
+ */
+function wireMessage(err: KianError): string {
+  switch (err.code) {
+    case "handler.error":
+      return "Handler failed.";
+    case "http.payload_too_large":
+      return "Request body is too large.";
+    case "http.headers_too_large":
+      return "Request headers are too large.";
+    case "http.request_timeout":
+      return "Request timed out.";
+    case "http.bad_request":
+      return BAD_REQUEST_MESSAGES.has(err.message)
+        ? err.message
+        : "Malformed HTTP request.";
+    default:
+      return err.message;
+  }
+}
+
 function specFromError(err: unknown): ErrorSpec {
   if (err instanceof KianError) {
     const spec: ErrorSpec = {
       status: STATUS_BY_CODE[err.code] ?? 500,
       code: err.code,
-      message: err.message,
+      message: wireMessage(err),
     };
     if (err.code === "route.method_not_allowed") {
       const allowed = err.details.allowedMethods;
@@ -165,6 +213,70 @@ function headerBlockBytes(head: RequestHead): number {
   return total;
 }
 
+/** Standard reason-phrase table (identical in both editions); a status
+ * outside the table reads "Unknown". */
+const REASON_PHRASES: Readonly<Record<number, string>> = {
+  200: "OK",
+  201: "Created",
+  202: "Accepted",
+  203: "Non-Authoritative Information",
+  204: "No Content",
+  205: "Reset Content",
+  206: "Partial Content",
+  207: "Multi-Status",
+  208: "Already Reported",
+  226: "IM Used",
+  300: "Multiple Choices",
+  301: "Moved Permanently",
+  302: "Found",
+  303: "See Other",
+  304: "Not Modified",
+  305: "Use Proxy",
+  307: "Temporary Redirect",
+  308: "Permanent Redirect",
+  400: "Bad Request",
+  401: "Unauthorized",
+  402: "Payment Required",
+  403: "Forbidden",
+  404: "Not Found",
+  405: "Method Not Allowed",
+  406: "Not Acceptable",
+  407: "Proxy Authentication Required",
+  408: "Request Timeout",
+  409: "Conflict",
+  410: "Gone",
+  411: "Length Required",
+  412: "Precondition Failed",
+  413: "Payload Too Large",
+  414: "URI Too Long",
+  415: "Unsupported Media Type",
+  416: "Range Not Satisfiable",
+  417: "Expectation Failed",
+  418: "I'm a Teapot",
+  421: "Misdirected Request",
+  422: "Unprocessable Entity",
+  423: "Locked",
+  424: "Failed Dependency",
+  425: "Too Early",
+  426: "Upgrade Required",
+  428: "Precondition Required",
+  429: "Too Many Requests",
+  431: "Request Header Fields Too Large",
+  451: "Unavailable For Legal Reasons",
+  500: "Internal Server Error",
+  501: "Not Implemented",
+  502: "Bad Gateway",
+  503: "Service Unavailable",
+  504: "Gateway Timeout",
+  505: "HTTP Version Not Supported",
+  506: "Variant Also Negotiates",
+  507: "Insufficient Storage",
+  508: "Loop Detected",
+  509: "Bandwidth Limit Exceeded",
+  510: "Not Extended",
+  511: "Network Authentication Required",
+};
+
 interface ConnectionState {
   socket: Socket;
   timer: NodeJS.Timeout | null;
@@ -177,6 +289,58 @@ interface ConnectionState {
   headerBuffered: number;
   headerDone: boolean;
   headerTooLarge: boolean;
+  /** Raw header block (latin1, incl. final CRLFCRLF) for strict checks. */
+  headerRaw: string | null;
+}
+
+/**
+ * Strict parser rules node:http does not enforce for us, checked against
+ * the raw header block: HTTP/1.1 only, CRLF only, no space before the
+ * colon, Host required, at most 100 headers, ASCII header values.
+ * Returns the error to send, or null when the head is acceptable.
+ */
+function validateRawHead(state: ConnectionState): ErrorSpec | null {
+  const raw = state.headerRaw;
+  if (raw === null) return badRequest();
+  if (raw.replaceAll("\r\n", "").includes("\r") ||
+      raw.replaceAll("\r\n", "").includes("\n")) {
+    return badRequest();
+  }
+  const lines = raw.slice(0, -4).split("\r\n");
+  const requestLine = lines[0] as string;
+  const parts = requestLine.split(" ");
+  if (parts.length !== 3 || parts.some((part) => part === "")) {
+    return badRequest();
+  }
+  if (parts[2] !== "HTTP/1.1") return badRequest();
+  const headerLines = lines.slice(1);
+  if (headerLines.length > MAX_HEADERS) {
+    return {
+      status: 431,
+      code: "http.headers_too_large",
+      message: "Request headers are too large.",
+    };
+  }
+  let hostSeen = false;
+  for (const line of headerLines) {
+    if (line === "" || line.startsWith(" ") || line.startsWith("\t")) {
+      return badRequest();
+    }
+    const colon = line.indexOf(":");
+    if (colon < 0) return badRequest();
+    const name = line.slice(0, colon);
+    if (!HEADER_NAME_TOKEN.test(name)) return badRequest();
+    if (name.toLowerCase() === "host") hostSeen = true;
+    const value = line.slice(colon + 1).replace(/^[ \t]+|[ \t]+$/g, "");
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if (code > 127 || code === 127 || (code < 32 && code !== 9)) {
+        return badRequest();
+      }
+    }
+  }
+  if (!hostSeen) return badRequest();
+  return null;
 }
 
 class KianHttpServer implements HttpServer {
@@ -304,7 +468,7 @@ class KianHttpServer implements HttpServer {
     }
     await closed;
     this.#state = "stopped";
-    this.#app.logger.info("http stopped");
+    this.#app.logger.info("http stopped", { host: this.#host, port: this.#port });
   }
 
   #waitForDrain(): Promise<void> {
@@ -349,6 +513,7 @@ class KianHttpServer implements HttpServer {
       headerBuffered: 0,
       headerDone: false,
       headerTooLarge: false,
+      headerRaw: null,
     };
     this.#connections.set(socket, state);
     // Count the raw header block ourselves: node's maxHeaderSize counts
@@ -390,6 +555,9 @@ class KianHttpServer implements HttpServer {
     if (terminator >= 0) {
       state.headerDone = true;
       state.headerTooLarge = terminator + 4 > MAX_HEADER_BYTES;
+      state.headerRaw = buffered
+        .subarray(0, terminator + 4)
+        .toString("latin1");
     } else if (state.headerBuffered > MAX_HEADER_BYTES) {
       state.headerDone = true;
       state.headerTooLarge = true;
@@ -447,7 +615,7 @@ class KianHttpServer implements HttpServer {
       this.#finishRequest(state);
       return;
     }
-    const reason = STATUS_CODES[status] ?? "Unknown";
+    const reason = REASON_PHRASES[status] ?? "Unknown";
     let head = `HTTP/1.1 ${status} ${reason}\r\n`;
     for (const [name, value] of headers) {
       head += `${name}: ${value}\r\n`;
@@ -528,6 +696,15 @@ class KianHttpServer implements HttpServer {
       });
       return;
     }
+    const rawError = validateRawHead(state);
+    if (rawError !== null) {
+      this.#writeError(state, rawError);
+      return;
+    }
+    if (!head.target.startsWith("/")) {
+      this.#writeError(state, badRequest('Request target must start with "/".'));
+      return;
+    }
     this.#writeError(state, {
       status: 501,
       code: "http.method_not_supported",
@@ -572,16 +749,18 @@ class KianHttpServer implements HttpServer {
       socket.destroy();
       return;
     }
-    this.#writeError(
-      state,
-      state.headerTooLarge
-        ? {
-            status: 431,
-            code: "http.headers_too_large",
-            message: "Request headers are too large.",
-          }
-        : specFromClientError(err),
-    );
+    if (state.headerTooLarge) {
+      this.#writeError(state, {
+        status: 431,
+        code: "http.headers_too_large",
+        message: "Request headers are too large.",
+      });
+      return;
+    }
+    // Strict-head violations keep their contract error even when node's
+    // parser rejected the request before handing it to us.
+    const rawError = state.headerRaw !== null ? validateRawHead(state) : null;
+    this.#writeError(state, rawError ?? specFromClientError(err));
   }
 
   async #process(
@@ -600,16 +779,23 @@ class KianHttpServer implements HttpServer {
         });
         return;
       }
+      const rawError = validateRawHead(state);
+      if (rawError !== null) {
+        this.#writeError(state, rawError);
+        return;
+      }
+      // Origin-form target only: absolute-form and `OPTIONS *` are 400,
+      // checked before the method (lowercase `get /` is still 501).
+      if (!head.target.startsWith("/")) {
+        this.#writeError(state, badRequest('Request target must start with "/".'));
+        return;
+      }
       if (!SUPPORTED_METHODS.has(head.method)) {
         this.#writeError(state, {
           status: 501,
           code: "http.method_not_supported",
           message: `Method ${head.method} is not supported.`,
         });
-        return;
-      }
-      if (!head.target.startsWith("/")) {
-        this.#writeError(state, badRequest('Request target must start with "/".'));
         return;
       }
 
@@ -832,7 +1018,8 @@ function validateHandlerResponse(response: KianResponse): ValidatedResponse | nu
     headers: unknown;
     body: unknown;
   };
-  if (typeof status !== "number" || !Number.isInteger(status) || status < 100 || status > 599) {
+  // Handler status range is 200..599; 1xx is a handler error.
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 200 || status > 599) {
     return null;
   }
   if (typeof headers !== "object" || headers === null || Array.isArray(headers)) {
@@ -842,7 +1029,13 @@ function validateHandlerResponse(response: KianResponse): ValidatedResponse | nu
   const entries: Array<[string, string]> = [];
   for (const [name, value] of Object.entries(headers as Record<string, unknown>)) {
     if (!HEADER_NAME_TOKEN.test(name)) return null;
-    if (typeof value !== "string" || value.includes("\r") || value.includes("\n")) {
+    if (
+      typeof value !== "string" ||
+      [...value].some((c) => {
+        const code = c.codePointAt(0) as number;
+        return code === 127 || (code < 32 && code !== 9);
+      })
+    ) {
       return null;
     }
     const lower = name.toLowerCase();
@@ -874,8 +1067,12 @@ function specFromClientError(err: Error): ErrorSpec {
     // Node's parser only knows a fixed method list; a well-formed request
     // line with any other method is "not supported", not malformed.
     const firstLine = raw.split("\r\n")[0] ?? "";
-    const match = /^([!#$%&'*+\-.^_`|~0-9A-Za-z]+) [^ ]+ HTTP\/\d+\.\d+$/.exec(firstLine);
+    const match =
+      /^([!#$%&'*+\-.^_`|~0-9A-Za-z]+) ([^ ]+) HTTP\/1\.1$/.exec(firstLine);
     if (match !== null && !SUPPORTED_METHODS.has(match[1] as string)) {
+      if (!(match[2] as string).startsWith("/")) {
+        return badRequest('Request target must start with "/".');
+      }
       return {
         status: 501,
         code: "http.method_not_supported",

@@ -16,7 +16,7 @@ fn quiet_app() -> App {
 
 #[test]
 fn lifecycle_transitions_in_order_defaults_applied() {
-    let mut app = quiet_app();
+    let app = quiet_app();
     assert_eq!(app.config().log_level, LogLevel::Info);
     assert_eq!(app.config().shutdown_timeout_ms, 5000);
     app.start().expect("start");
@@ -48,7 +48,7 @@ fn invalid_config_names_the_key() {
 
 #[test]
 fn illegal_transitions_and_idempotent_stop() {
-    let mut app = quiet_app();
+    let app = quiet_app();
     assert_eq!(
         app.stop().err().expect("stop before start").code.as_str(),
         "app.invalid_state"

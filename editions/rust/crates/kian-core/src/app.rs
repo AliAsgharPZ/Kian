@@ -2,6 +2,7 @@ use crate::config::AppConfig;
 use crate::error::{ErrorCode, KianError, Result};
 use crate::log::Logger;
 use crate::router::{Request, Response, Router};
+use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppState {
@@ -27,12 +28,23 @@ impl AppState {
 /// App lifecycle: created -> configured -> running -> stopping -> stopped.
 /// Illegal transitions return `app.invalid_state`; stop() is idempotent
 /// from `stopped`.
+///
+/// Lifecycle state has interior mutability: an `Arc<App>` shared with the
+/// HTTP adapter can be started/stopped and observed from another thread,
+/// and a stop after bind is seen by the next dispatched request.
 pub struct App {
     config: AppConfig,
     logger: Logger,
     router: Router,
-    state: AppState,
-    history: Vec<AppState>,
+    state: Mutex<AppState>,
+    history: Mutex<Vec<AppState>>,
+}
+
+/// Lock without panicking on a poisoned mutex.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl App {
@@ -52,8 +64,8 @@ impl App {
             config,
             logger,
             router: Router::new(),
-            state: AppState::Configured,
-            history: vec![AppState::Created, AppState::Configured],
+            state: Mutex::new(AppState::Configured),
+            history: Mutex::new(vec![AppState::Created, AppState::Configured]),
         }
     }
 
@@ -70,45 +82,56 @@ impl App {
     }
 
     pub fn state(&self) -> AppState {
-        self.state
+        *lock(&self.state)
     }
 
-    pub fn state_history(&self) -> &[AppState] {
-        &self.history
+    pub fn state_history(&self) -> Vec<AppState> {
+        lock(&self.history).clone()
     }
 
-    fn transition(&mut self, next: AppState) {
-        self.state = next;
-        self.history.push(next);
+    /// Atomically move from `from` to `next` (check and transition under
+    /// one lock, so concurrent start/stop cannot both win).
+    fn transition_from(&self, from: AppState, next: AppState) -> bool {
+        let mut state = lock(&self.state);
+        if *state != from {
+            return false;
+        }
+        *state = next;
+        lock(&self.history).push(next);
+        true
+    }
+
+    fn transition(&self, next: AppState) {
+        *lock(&self.state) = next;
+        lock(&self.history).push(next);
     }
 
     fn invalid_state(&self, action: &str) -> KianError {
+        let state = self.state();
         KianError::new(
             ErrorCode::AppInvalidState,
-            format!("Cannot {action} while app is \"{}\".", self.state.as_str()),
+            format!("Cannot {action} while app is \"{}\".", state.as_str()),
         )
         .with_detail("action", action)
-        .with_detail("state", self.state.as_str())
+        .with_detail("state", state.as_str())
     }
 
-    pub fn start(&mut self) -> Result<()> {
-        if self.state != AppState::Configured {
+    pub fn start(&self) -> Result<()> {
+        if !self.transition_from(AppState::Configured, AppState::Running) {
             return Err(self.invalid_state("start"));
         }
-        self.transition(AppState::Running);
         self.logger
             .info("app started", &[("name", &self.config.name)]);
         Ok(())
     }
 
-    pub fn stop(&mut self) -> Result<()> {
-        if self.state == AppState::Stopped {
+    pub fn stop(&self) -> Result<()> {
+        if self.state() == AppState::Stopped {
             return Ok(());
         }
-        if self.state != AppState::Running {
+        if !self.transition_from(AppState::Running, AppState::Stopping) {
             return Err(self.invalid_state("stop"));
         }
-        self.transition(AppState::Stopping);
         self.transition(AppState::Stopped);
         self.logger
             .info("app stopped", &[("name", &self.config.name)]);
@@ -116,7 +139,7 @@ impl App {
     }
 
     pub fn dispatch(&self, request: Request) -> Result<Response> {
-        if self.state != AppState::Running {
+        if self.state() != AppState::Running {
             return Err(self.invalid_state("dispatch"));
         }
         self.router.dispatch(request)

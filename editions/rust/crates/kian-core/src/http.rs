@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 
 /// Maximum size of the request header block (request line + headers).
 const MAX_HEADER_BYTES: usize = 16_384;
+/// Maximum number of header lines in one request (lock: >100 -> 431).
+const MAX_HEADERS: usize = 100;
+/// Caps for `max_body_bytes` / `request_timeout_ms` (2^31 - 1, both editions).
+const MAX_OPTION_VALUE: u64 = 2_147_483_647;
 /// How long to drain unread client bytes after the final response, so that
 /// closing the socket does not RST away a response the client has not read.
 const DRAIN_BUDGET: Duration = Duration::from_millis(50);
@@ -72,11 +76,17 @@ impl ServerConfig {
         if self.host.trim().is_empty() {
             return Err(invalid("host", "a non-empty string"));
         }
-        if self.max_body_bytes == 0 {
-            return Err(invalid("maxBodyBytes", "a positive integer"));
+        if self.max_body_bytes == 0 || self.max_body_bytes as u64 > MAX_OPTION_VALUE {
+            return Err(invalid(
+                "maxBodyBytes",
+                "an integer between 1 and 2147483647",
+            ));
         }
-        if self.request_timeout_ms == 0 {
-            return Err(invalid("requestTimeoutMs", "a positive integer"));
+        if self.request_timeout_ms == 0 || self.request_timeout_ms > MAX_OPTION_VALUE {
+            return Err(invalid(
+                "requestTimeoutMs",
+                "an integer between 1 and 2147483647",
+            ));
         }
         Ok(())
     }
@@ -140,7 +150,10 @@ pub struct HttpServer {
     host: String,
     port: u16,
     shared: Arc<Shared>,
-    accept_thread: Option<JoinHandle<()>>,
+    accept_thread: Mutex<Option<JoinHandle<()>>>,
+    /// Serializes shutdown: concurrent stop() calls wait for the first to
+    /// finish, then return as no-ops (no second "http stopped" log).
+    stop_guard: Mutex<()>,
 }
 
 impl std::fmt::Debug for HttpServer {
@@ -182,7 +195,10 @@ impl HttpServer {
             .set_nonblocking(true)
             .map_err(|e| bind_failed(&e))?;
         let local = listener.local_addr().map_err(|e| bind_failed(&e))?;
-        let host = local.ip().to_string();
+        // host() is the configured host string verbatim (an IPv6 host is
+        // returned as configured, no brackets added); port() is the actual
+        // bound port. Both stay readable after stop.
+        let host = config.host.clone();
         let port = local.port();
 
         let shared = Arc::new(Shared {
@@ -209,7 +225,8 @@ impl HttpServer {
             host,
             port,
             shared,
-            accept_thread: Some(accept_thread),
+            accept_thread: Mutex::new(Some(accept_thread)),
+            stop_guard: Mutex::new(()),
         })
     }
 
@@ -228,13 +245,16 @@ impl HttpServer {
 
     /// Graceful stop: stop accepting, let in-flight requests finish for up
     /// to the app's `shutdown_timeout_ms`, then force-close the rest.
-    /// Idempotent.
-    pub fn stop(&mut self) -> Result<()> {
+    /// Idempotent and callable concurrently from several threads: the
+    /// first caller performs the shutdown ("stopping" is observable via
+    /// `state()` meanwhile), later callers wait and return as no-ops.
+    pub fn stop(&self) -> Result<()> {
         self.shutdown(true);
         Ok(())
     }
 
-    fn shutdown(&mut self, graceful: bool) {
+    fn shutdown(&self, graceful: bool) {
+        let _guard = lock(&self.stop_guard);
         if self.shared.state() == ServerState::Stopped {
             return;
         }
@@ -242,7 +262,7 @@ impl HttpServer {
         // Joining the accept thread guarantees the listening socket is
         // closed (port released, new connections refused) and that every
         // accepted connection is already registered as in-flight.
-        if let Some(handle) = self.accept_thread.take() {
+        if let Some(handle) = lock(&self.accept_thread).take() {
             let _ = handle.join();
         }
         if graceful {
@@ -284,9 +304,8 @@ impl HttpServer {
 impl Drop for HttpServer {
     fn drop(&mut self) {
         // Never leak the listening port, even without an explicit stop().
-        if self.shared.state() != ServerState::Stopped {
-            self.shutdown(false);
-        }
+        // shutdown() itself is a no-op (and logs nothing) once stopped.
+        self.shutdown(false);
     }
 }
 
@@ -401,6 +420,11 @@ fn read_request(
     let (header_block, mut body) = read_header_block(stream, deadline)?;
     let parsed = parse_header_block(&header_block)?;
 
+    // Origin-form target only: absolute-form and `OPTIONS *` are 400,
+    // checked before the method (lowercase `get /` is still 501).
+    if !parsed.target.starts_with('/') {
+        return Err(bad_request("Request target must start with \"/\"."));
+    }
     let method = match parsed.method.as_str() {
         "GET" => Method::Get,
         "POST" => Method::Post,
@@ -413,19 +437,22 @@ fn read_request(
             )));
         }
     };
-    if !parsed.target.starts_with('/') {
-        return Err(bad_request("Request target must start with \"/\"."));
-    }
-    for (name, value) in &parsed.headers {
-        if name == "transfer-encoding" {
-            if value
+    let transfer_encodings: Vec<&str> = parsed
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "transfer-encoding")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    if !transfer_encodings.is_empty() {
+        // Any transfer-encoding (with or without Content-Length) is 400.
+        if transfer_encodings.iter().any(|value| {
+            value
                 .split(',')
                 .any(|token| token.trim().eq_ignore_ascii_case("chunked"))
-            {
-                return Err(bad_request("Chunked transfer-encoding is not supported."));
-            }
-            return Err(bad_request("Transfer-encoding is not supported."));
+        }) {
+            return Err(bad_request("Chunked transfer-encoding is not supported."));
         }
+        return Err(bad_request("Transfer-encoding is not supported."));
     }
     let content_lengths: Vec<&str> = parsed
         .headers
@@ -446,13 +473,19 @@ fn read_request(
     }
     let content_length = content_length as usize;
 
-    if parsed
+    // Expect: 100-continue is honored only after all header validation
+    // above has passed (never before a 400/413); other Expect values are
+    // ignored. Duplicates join with ", " like every other header.
+    let expect = parsed
         .headers
         .iter()
-        .any(|(name, value)| name == "expect" && value.trim().eq_ignore_ascii_case("100-continue"))
-    {
-        // Honor Expect: 100-continue before reading the body. If the write
-        // fails the peer is gone; the body read below will surface that.
+        .filter(|(name, _)| name == "expect")
+        .map(|(_, value)| value.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if expect.trim().eq_ignore_ascii_case("100-continue") {
+        // If the write fails the peer is gone; the body read below will
+        // surface that.
         let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
     }
 
@@ -496,6 +529,21 @@ fn read_header_block(
     let mut buffer: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
+        // CRLF line endings only: a bare LF (or a CR not followed by LF)
+        // in the header block is malformed as soon as it is visible, not
+        // at the timeout. Body bytes already read past the terminator
+        // are not scanned.
+        let scan_len = find_header_end(&buffer)
+            .map(|(_, total_len)| total_len)
+            .unwrap_or(buffer.len());
+        for (i, byte) in buffer[..scan_len].iter().enumerate() {
+            if *byte == b'\n' && (i == 0 || buffer[i - 1] != b'\r') {
+                return Err(malformed());
+            }
+            if *byte == b'\r' && i + 1 < scan_len && buffer[i + 1] != b'\n' {
+                return Err(malformed());
+            }
+        }
         if let Some((header_len, total_len)) = find_header_end(&buffer) {
             if total_len > MAX_HEADER_BYTES {
                 return Err(headers_too_large());
@@ -561,17 +609,11 @@ fn is_timeout(err: &std::io::Error) -> bool {
     )
 }
 
-/// Locate the blank line ending the headers. Accepts CRLF and bare LF line
-/// endings. Returns (header block length, length including the terminator).
+/// Locate the blank line ending the headers (CRLF only; bare LF is
+/// rejected by the caller). Returns (header block length, length
+/// including the terminating CRLFCRLF, which counts toward the cap).
 fn find_header_end(buffer: &[u8]) -> Option<(usize, usize)> {
-    let crlf = find_subslice(buffer, b"\r\n\r\n").map(|i| (i, i + 4));
-    let lf = find_subslice(buffer, b"\n\n").map(|i| (i, i + 2));
-    match (crlf, lf) {
-        (Some(a), Some(b)) => Some(if a.1 <= b.1 { a } else { b }),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
+    find_subslice(buffer, b"\r\n\r\n").map(|i| (i, i + 4))
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -592,6 +634,8 @@ struct ParsedHead {
 
 fn parse_header_block(block: &[u8]) -> std::result::Result<ParsedHead, Flow> {
     let text = std::str::from_utf8(block).map_err(|_| malformed())?;
+    // CRLF only (the reader already rejected bare LF/CR; re-check here so
+    // the parser is strict on its own).
     let normalized = text.replace("\r\n", "\n");
     if normalized.contains('\r') {
         return Err(malformed());
@@ -603,25 +647,26 @@ fn parse_header_block(block: &[u8]) -> std::result::Result<ParsedHead, Flow> {
         return Err(malformed());
     }
     let (method, target, version) = (parts[0], parts[1], parts[2]);
-    if !is_token(method)
-        || target.chars().any(|c| c.is_control())
-        || !matches!(version, "HTTP/1.1" | "HTTP/1.0")
-    {
+    // HTTP/1.1 only.
+    if !is_token(method) || target.chars().any(|c| c.is_control()) || version != "HTTP/1.1" {
         return Err(malformed());
     }
     let mut headers = Vec::new();
     for line in lines {
-        if line.is_empty() {
-            continue;
+        if headers.len() >= MAX_HEADERS {
+            return Err(headers_too_large());
         }
-        if line.starts_with(' ') || line.starts_with('\t') {
+        if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') {
             return Err(malformed());
         }
         let Some((name, value)) = line.split_once(':') else {
             return Err(malformed());
         };
         let value = value.trim_matches([' ', '\t']);
+        // No space before the colon (it would make `name` a non-token),
+        // ASCII header values only, no controls besides tab.
         if !is_token(name)
+            || !value.is_ascii()
             || value
                 .chars()
                 .any(|c| (c.is_control() && c != '\t') || c == '\u{7f}')
@@ -629,6 +674,10 @@ fn parse_header_block(block: &[u8]) -> std::result::Result<ParsedHead, Flow> {
             return Err(malformed());
         }
         headers.push((name.to_ascii_lowercase(), value.to_string()));
+    }
+    // Host is required (HTTP/1.1).
+    if !headers.iter().any(|(name, _)| name == "host") {
+        return Err(malformed());
     }
     Ok(ParsedHead {
         method: method.to_string(),
@@ -693,7 +742,8 @@ fn join_headers(headers: Vec<(String, String)>) -> Vec<(String, String)> {
 }
 
 fn valid_handler_response(response: &Response) -> bool {
-    (100..=599).contains(&response.status)
+    // Handler status range is 200..=599; 1xx is a handler error.
+    (200..=599).contains(&response.status)
         && response.headers.iter().all(|(name, value)| {
             is_token(name)
                 && !value
@@ -719,34 +769,69 @@ fn status_for(code: ErrorCode) -> u16 {
     }
 }
 
+/// Standard reason-phrase table (identical in both editions);
+/// a status outside the table reads "Unknown".
 fn reason_phrase(status: u16) -> &'static str {
     match status {
-        100 => "Continue",
-        101 => "Switching Protocols",
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
+        203 => "Non-Authoritative Information",
         204 => "No Content",
+        205 => "Reset Content",
+        206 => "Partial Content",
+        207 => "Multi-Status",
+        208 => "Already Reported",
+        226 => "IM Used",
+        300 => "Multiple Choices",
         301 => "Moved Permanently",
         302 => "Found",
         303 => "See Other",
         304 => "Not Modified",
+        305 => "Use Proxy",
         307 => "Temporary Redirect",
         308 => "Permanent Redirect",
         400 => "Bad Request",
         401 => "Unauthorized",
+        402 => "Payment Required",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        407 => "Proxy Authentication Required",
         408 => "Request Timeout",
         409 => "Conflict",
+        410 => "Gone",
+        411 => "Length Required",
+        412 => "Precondition Failed",
         413 => "Payload Too Large",
+        414 => "URI Too Long",
+        415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        417 => "Expectation Failed",
+        418 => "I'm a Teapot",
+        421 => "Misdirected Request",
         422 => "Unprocessable Entity",
+        423 => "Locked",
+        424 => "Failed Dependency",
+        425 => "Too Early",
+        426 => "Upgrade Required",
+        428 => "Precondition Required",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
+        451 => "Unavailable For Legal Reasons",
         500 => "Internal Server Error",
         501 => "Not Implemented",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        505 => "HTTP Version Not Supported",
+        506 => "Variant Also Negotiates",
+        507 => "Insufficient Storage",
+        508 => "Loop Detected",
+        509 => "Bandwidth Limit Exceeded",
+        510 => "Not Extended",
+        511 => "Network Authentication Required",
         _ => "Unknown",
     }
 }
@@ -766,10 +851,29 @@ fn send_error(stream: &mut TcpStream, err: &KianError) {
             }
         }
     }
+    // Wire messages are normative: handler.error never leaks its cause,
+    // and http.* messages are the exact contract strings. `details`
+    // never goes on the wire. Other codes keep their own message.
+    let message: &str = match err.code {
+        ErrorCode::HandlerError => "Handler failed.",
+        ErrorCode::HttpPayloadTooLarge => "Request body is too large.",
+        ErrorCode::HttpHeadersTooLarge => "Request headers are too large.",
+        ErrorCode::HttpRequestTimeout => "Request timed out.",
+        ErrorCode::HttpBadRequest => match err.message.as_str() {
+            "Malformed HTTP request."
+            | "Chunked transfer-encoding is not supported."
+            | "Transfer-encoding is not supported."
+            | "Invalid Content-Length."
+            | "Request body is not valid UTF-8."
+            | "Request target must start with \"/\"." => err.message.as_str(),
+            _ => "Malformed HTTP request.",
+        },
+        _ => err.message.as_str(),
+    };
     let body = format!(
         "{{\"error\":{{\"code\":\"{}\",\"message\":\"{}\"}}}}",
         json_escape(err.code.as_str()),
-        json_escape(&err.message)
+        json_escape(message)
     );
     write_response(stream, status_for(err.code), &headers, body.as_bytes());
 }

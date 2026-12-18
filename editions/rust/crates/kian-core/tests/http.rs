@@ -26,13 +26,14 @@ fn serve(app: App) -> HttpServer {
     serve_with(app, ServerConfig::default())
 }
 
-fn serve_with(mut app: App, config: ServerConfig) -> HttpServer {
+fn serve_with(app: App, config: ServerConfig) -> HttpServer {
     app.start().expect("start");
     HttpServer::bind(Arc::new(app), config).expect("bind")
 }
 
 struct HttpResponse {
     status: u16,
+    status_line: String,
     headers: Vec<(String, String)>,
     body: String,
 }
@@ -64,6 +65,7 @@ fn parse_response(raw: &[u8]) -> HttpResponse {
         .collect();
     HttpResponse {
         status,
+        status_line: status_line.to_string(),
         headers,
         body: body.to_string(),
     }
@@ -72,6 +74,17 @@ fn parse_response(raw: &[u8]) -> HttpResponse {
 /// Send raw bytes, read until the server closes, parse the response.
 fn raw_request(port: u16, bytes: &[u8]) -> HttpResponse {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream.write_all(bytes).expect("write request");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read response");
+    parse_response(&raw)
+}
+
+fn raw_request_host(host: &str, port: u16, bytes: &[u8]) -> HttpResponse {
+    let mut stream = TcpStream::connect((host, port)).expect("connect");
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .expect("read timeout");
@@ -109,7 +122,7 @@ fn get_param_route_over_socket() {
             Ok(res)
         })
         .expect("register");
-    let mut server = serve(app);
+    let server = serve(app);
     assert_eq!(server.host(), "127.0.0.1");
     assert_ne!(server.port(), 0);
     assert_eq!(server.state(), ServerState::Listening);
@@ -128,6 +141,12 @@ fn get_param_route_over_socket() {
     );
     assert_eq!(res.header("connection"), Some("close"));
     assert_eq!(res.header("x-custom"), Some("kept"));
+    assert_eq!(res.header("date"), None);
+    // Wire order: handler headers, then content-length, then connection.
+    let names: Vec<&str> = res.headers.iter().map(|(n, _)| n.as_str()).collect();
+    let pos = |name: &str| names.iter().position(|n| *n == name).expect(name);
+    assert!(pos("x-custom") < pos("content-length"));
+    assert!(pos("content-length") < pos("connection"));
     server.stop().expect("stop");
     assert_eq!(server.state(), ServerState::Stopped);
 }
@@ -148,24 +167,25 @@ fn post_body_echo_lowercased_headers_and_query() {
             Ok(Response::json(
                 200,
                 format!(
-                    "{{\"body\":{:?},\"xThing\":{:?},\"xDup\":{:?}}}",
+                    "{{\"body\":{:?},\"xThing\":{:?},\"xDup\":{:?},\"cookie\":{:?}}}",
                     req.body.as_deref().unwrap_or("<none>"),
                     header("x-thing"),
-                    header("x-dup")
+                    header("x-dup"),
+                    header("cookie")
                 ),
             ))
         })
         .expect("register");
-    let mut server = serve(app);
+    let server = serve(app);
 
     let res = raw_request(
         server.port(),
-        b"POST /echo?tab=a HTTP/1.1\r\nHost: localhost\r\nX-Thing: Hello\r\nX-Dup: one\r\nX-Dup: two\r\nContent-Length: 5\r\n\r\nhello",
+        b"POST /echo?tab=a HTTP/1.1\r\nHost: localhost\r\nX-Thing: Hello\r\nX-Dup: one\r\nX-Dup: two\r\nCookie: a=1\r\nCookie: b=2\r\nContent-Length: 5\r\n\r\nhello",
     );
     assert_eq!(res.status, 200);
     assert_eq!(
         res.body,
-        "{\"body\":\"hello\",\"xThing\":\"Hello\",\"xDup\":\"one, two\"}"
+        "{\"body\":\"hello\",\"xThing\":\"Hello\",\"xDup\":\"one, two\",\"cookie\":\"a=1, b=2\"}"
     );
     server.stop().expect("stop");
 }
@@ -177,7 +197,7 @@ fn unknown_path_is_404_error_json() {
     app.router_mut()
         .get("/users/:id", |_| Ok(Response::json(200, "{}")))
         .expect("register");
-    let mut server = serve(app);
+    let server = serve(app);
 
     let res = raw_request(server.port(), b"GET /nope HTTP/1.1\r\nHost: x\r\n\r\n");
     assert_eq!(res.status, 404);
@@ -199,7 +219,7 @@ fn wrong_method_is_405_with_allow() {
     app.router_mut()
         .add(Method::Put, "/thing", |_| Ok(Response::json(200, "{}")))
         .expect("put");
-    let mut server = serve(app);
+    let server = serve(app);
 
     let res = raw_request(
         server.port(),
@@ -228,7 +248,7 @@ fn handler_validation_and_failure_statuses() {
     app.router_mut()
         .get("/panic", |_| panic!("handler exploded"))
         .expect("panic");
-    let mut server = serve(app);
+    let server = serve(app);
 
     let res = raw_request(
         server.port(),
@@ -261,7 +281,7 @@ fn unsupported_method_is_501() {
     app.router_mut()
         .get("/thing", |_| Ok(Response::json(200, "{}")))
         .expect("register");
-    let mut server = serve(app);
+    let server = serve(app);
 
     let res = raw_request(
         server.port(),
@@ -272,6 +292,14 @@ fn unsupported_method_is_501() {
         res.body,
         "{\"error\":{\"code\":\"http.method_not_supported\",\"message\":\"Method PATCH is not supported.\"}}"
     );
+    // HEAD is 501 with the error body present on the wire (locked).
+    let head = raw_request(server.port(), b"HEAD /thing HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert_eq!(head.status, 501);
+    assert_eq!(
+        head.header("content-length"),
+        Some(head.body.len().to_string().as_str())
+    );
+    assert!(head.body.contains("Method HEAD is not supported."));
     server.stop().expect("stop");
 }
 
@@ -282,7 +310,7 @@ fn malformed_chunked_and_invalid_utf8_are_400() {
     app.router_mut()
         .post("/echo", |_| Ok(Response::json(200, "{}")))
         .expect("register");
-    let mut server = serve(app);
+    let server = serve(app);
     let port = server.port();
 
     let res = raw_request(port, b"HELLO\r\n\r\n");
@@ -328,7 +356,7 @@ fn body_over_limit_is_413() {
     app.router_mut()
         .post("/echo", |_| Ok(Response::json(200, "{}")))
         .expect("register");
-    let mut server = serve_with(app, ServerConfig::default().with_max_body_bytes(8));
+    let server = serve_with(app, ServerConfig::default().with_max_body_bytes(8));
 
     // Declare an oversized body but never send it: the 413 must not wait.
     let res = raw_request(
@@ -337,6 +365,12 @@ fn body_over_limit_is_413() {
     );
     assert_eq!(res.status, 413);
     assert!(res.body.contains("\"code\":\"http.payload_too_large\""));
+    // Exactly at the limit is accepted.
+    let ok = raw_request(
+        server.port(),
+        b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\n12345678",
+    );
+    assert_eq!(ok.status, 200);
     server.stop().expect("stop");
 }
 
@@ -347,7 +381,7 @@ fn oversized_headers_are_431() {
     app.router_mut()
         .get("/", |_| Ok(Response::json(200, "{}")))
         .expect("register");
-    let mut server = serve(app);
+    let server = serve(app);
 
     let mut raw = b"GET / HTTP/1.1\r\nHost: x\r\nX-Big: ".to_vec();
     raw.extend(std::iter::repeat_n(b'a', 20_000));
@@ -365,11 +399,11 @@ fn bind_failures_invalid_options_and_non_running_app() {
     app.router_mut()
         .get("/", |_| Ok(Response::json(200, "{}")))
         .expect("register");
-    let mut server = serve(app);
+    let server = serve(app);
     let port = server.port();
 
     // Second bind on the same port.
-    let mut other = quiet_app();
+    let other = quiet_app();
     other.start().expect("start other");
     let err = HttpServer::bind(Arc::new(other), ServerConfig::default().with_port(port))
         .err()
@@ -392,7 +426,7 @@ fn bind_failures_invalid_options_and_non_running_app() {
             "requestTimeoutMs",
         ),
     ] {
-        let mut running = quiet_app();
+        let running = quiet_app();
         running.start().expect("start");
         let err = HttpServer::bind(Arc::new(running), config)
             .err()
@@ -428,7 +462,7 @@ fn graceful_stop_drains_in_flight() {
             })
             .expect("register");
     }
-    let mut server = serve(app);
+    let server = serve(app);
     let port = server.port();
 
     let client =
@@ -468,7 +502,7 @@ fn shutdown_timeout_force_closes_slow_handler() {
             })
             .expect("register");
     }
-    let mut server = serve(app);
+    let server = serve(app);
     let port = server.port();
 
     let client = std::thread::spawn(move || {
@@ -504,7 +538,7 @@ fn slow_client_gets_408() {
     app.router_mut()
         .get("/", |_| Ok(Response::json(200, "{}")))
         .expect("register");
-    let mut server = serve_with(app, ServerConfig::default().with_request_timeout_ms(150));
+    let server = serve_with(app, ServerConfig::default().with_request_timeout_ms(150));
 
     let started = Instant::now();
     let res = raw_request(server.port(), b"GET / HTTP/1.1\r\nHost: x");
@@ -540,7 +574,7 @@ fn invalid_handler_response_is_500() {
             Ok(res)
         })
         .expect("bad name");
-    let mut server = serve(app);
+    let server = serve(app);
 
     for path in ["/low-status", "/high-status", "/crlf", "/bad-name"] {
         let res = raw_request(
@@ -564,7 +598,7 @@ fn expect_100_continue_is_honored() {
             Ok(Response::new(200, req.body.clone().unwrap_or_default()))
         })
         .expect("register");
-    let mut server = serve(app);
+    let server = serve(app);
 
     let mut stream = TcpStream::connect(("127.0.0.1", server.port())).expect("connect");
     stream
@@ -602,10 +636,24 @@ fn status_204_has_empty_body() {
     app.router_mut()
         .get("/empty", |_| Ok(Response::new(204, "ignored")))
         .expect("register");
-    let mut server = serve(app);
+    let server = serve(app);
 
     let res = raw_request(server.port(), b"GET /empty HTTP/1.1\r\nHost: x\r\n\r\n");
     assert_eq!(res.status, 204);
+    assert_eq!(res.body, "");
+    assert_eq!(res.header("content-length"), Some("0"));
+    server.stop().expect("stop");
+
+    let mut app = quiet_app();
+    app.router_mut()
+        .get("/not-modified", |_| Ok(Response::new(304, "ignored")))
+        .expect("register");
+    let server = serve(app);
+    let res = raw_request(
+        server.port(),
+        b"GET /not-modified HTTP/1.1\r\nHost: x\r\n\r\n",
+    );
+    assert_eq!(res.status, 304);
     assert_eq!(res.body, "");
     assert_eq!(res.header("content-length"), Some("0"));
     server.stop().expect("stop");
@@ -626,7 +674,7 @@ fn drop_releases_listening_port() {
     app.router_mut()
         .get("/", |_| Ok(Response::json(200, "{}")))
         .expect("register");
-    let mut server = serve_with(app, ServerConfig::default().with_port(port));
+    let server = serve_with(app, ServerConfig::default().with_port(port));
     let res = raw_request(port, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
     assert_eq!(res.status, 200);
     server.stop().expect("stop");
@@ -649,7 +697,7 @@ fn logs_listening_and_stopped() {
     app.router_mut()
         .get("/", |_| Ok(Response::json(200, "{}")))
         .expect("register");
-    let mut server = serve(app);
+    let server = serve(app);
     let port = server.port();
     server.stop().expect("stop");
 
@@ -666,4 +714,458 @@ fn logs_listening_and_stopped() {
         .fields
         .contains(&("port".to_string(), port.to_string())));
     assert!(records.iter().any(|r| r.message == "http stopped"));
+}
+
+// FireFox parity locks (2026-12-18 amendment).
+
+#[test]
+fn locks_option_caps_whitespace_host_and_validation_order() {
+    for (config, key) in [
+        (
+            ServerConfig::default().with_max_body_bytes(2_147_483_648),
+            "maxBodyBytes",
+        ),
+        (
+            ServerConfig::default().with_request_timeout_ms(2_147_483_648),
+            "requestTimeoutMs",
+        ),
+        (ServerConfig::default().with_host("   "), "host"),
+    ] {
+        let running = quiet_app();
+        running.start().expect("start");
+        let err = HttpServer::bind(Arc::new(running), config)
+            .err()
+            .expect("invalid options");
+        assert_eq!(err.code.as_str(), "config.invalid");
+        assert_eq!(err.detail("key"), Some(key));
+        if key != "host" {
+            assert_eq!(
+                err.detail("expected"),
+                Some("an integer between 1 and 2147483647")
+            );
+        }
+    }
+    // The cap itself is accepted.
+    let mut app = quiet_app();
+    app.router_mut()
+        .get("/", |_| Ok(Response::json(200, "{}")))
+        .expect("register");
+    let server = serve_with(
+        app,
+        ServerConfig::default()
+            .with_max_body_bytes(2_147_483_647)
+            .with_request_timeout_ms(2_147_483_647),
+    );
+    server.stop().expect("stop");
+
+    // Invalid options beat a non-running app (config -> app state -> bind).
+    let err = HttpServer::bind(
+        Arc::new(quiet_app()),
+        ServerConfig::default().with_max_body_bytes(0),
+    )
+    .err()
+    .expect("config first");
+    assert_eq!(err.code.as_str(), "config.invalid");
+}
+
+#[test]
+fn locks_host_is_configured_verbatim_ipv6_and_getters_survive_stop() {
+    let mut app = quiet_app();
+    app.router_mut()
+        .get("/x", |_| Ok(Response::json(200, "{\"ok\":true}")))
+        .expect("register");
+    let server = serve_with(app, ServerConfig::default().with_host("::1"));
+    assert_eq!(server.host(), "::1");
+    assert_ne!(server.port(), 0);
+    let res = raw_request_host("::1", server.port(), b"GET /x HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert_eq!(res.status, 200);
+    let (host, port) = (server.host().to_string(), server.port());
+    server.stop().expect("stop");
+    assert_eq!(server.state(), ServerState::Stopped);
+    assert_eq!(server.host(), host);
+    assert_eq!(server.port(), port);
+}
+
+#[test]
+fn locks_strict_parser() {
+    let mut app = quiet_app();
+    app.router_mut()
+        .get("/x", |_| Ok(Response::json(200, "{\"ok\":true}")))
+        .expect("get");
+    app.router_mut()
+        .post("/echo", |req| {
+            Ok(Response::json(
+                200,
+                format!("{{\"body\":{:?}}}", req.body.as_deref().unwrap_or("<none>")),
+            ))
+        })
+        .expect("post");
+    let server = serve(app);
+    let port = server.port();
+    let malformed =
+        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Malformed HTTP request.\"}}";
+    let cases: Vec<(&str, Vec<u8>, u16, &str)> = vec![
+        (
+            "HTTP/1.0",
+            b"GET /x HTTP/1.0\r\nHost: a\r\n\r\n".to_vec(),
+            400,
+            malformed,
+        ),
+        (
+            "LF only",
+            b"GET /x HTTP/1.1\nHost: a\n\n".to_vec(),
+            400,
+            malformed,
+        ),
+        (
+            "space before colon",
+            b"GET /x HTTP/1.1\r\nHost: a\r\nX-A : v\r\n\r\n".to_vec(),
+            400,
+            malformed,
+        ),
+        (
+            "missing Host",
+            b"GET /x HTTP/1.1\r\nX-A: v\r\n\r\n".to_vec(),
+            400,
+            malformed,
+        ),
+        (
+            "OPTIONS *",
+            b"OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
+            400,
+            "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Request target must start with \\\"/\\\".\"}}",
+        ),
+        (
+            "lowercase method",
+            b"get /x HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
+            501,
+            "{\"error\":{\"code\":\"http.method_not_supported\",\"message\":\"Method get is not supported.\"}}",
+        ),
+        (
+            "non-ASCII header value",
+            b"GET /x HTTP/1.1\r\nHost: a\r\nX-A: caf\xe9\r\n\r\n".to_vec(),
+            400,
+            malformed,
+        ),
+        (
+            "transfer-encoding with content-length",
+            b"POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\nabc"
+                .to_vec(),
+            400,
+            "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Chunked transfer-encoding is not supported.\"}}",
+        ),
+    ];
+    for (name, raw, status, body) in cases {
+        let res = raw_request(port, &raw);
+        assert_eq!(res.status, status, "{name}");
+        assert_eq!(res.body, body, "{name}");
+    }
+
+    // Exactly 100 headers accepted, 101 -> 431.
+    let headers = |n: usize| {
+        let mut raw = b"GET /x HTTP/1.1\r\nHost: a\r\n".to_vec();
+        for i in 0..n {
+            raw.extend_from_slice(format!("X-H{i}: v\r\n").as_bytes());
+        }
+        raw.extend_from_slice(b"\r\n");
+        raw
+    };
+    assert_eq!(raw_request(port, &headers(99)).status, 200);
+    let too_many = raw_request(port, &headers(100));
+    assert_eq!(too_many.status, 431);
+    assert!(too_many
+        .body
+        .contains("\"code\":\"http.headers_too_large\""));
+
+    // Header block at exactly 16384 accepted; Content-Length at exactly
+    // maxBodyBytes accepted, leading zeros are a single valid value.
+    let prefix = "GET /x HTTP/1.1\r\nHost: a\r\nX-Pad: ";
+    let suffix = "\r\n\r\n";
+    let at_limit = format!(
+        "{prefix}{}{suffix}",
+        "a".repeat(16384 - prefix.len() - suffix.len())
+    );
+    assert_eq!(at_limit.len(), 16384);
+    assert_eq!(raw_request(port, at_limit.as_bytes()).status, 200);
+
+    let leading = raw_request(
+        port,
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 0003\r\n\r\nabc",
+    );
+    assert_eq!(leading.status, 200);
+    assert_eq!(leading.body, "{\"body\":\"abc\"}");
+
+    // A bare LF inside the body is fine (CRLF rule is headers-only).
+    let lf_body = raw_request(
+        port,
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\na\nb",
+    );
+    assert_eq!(lf_body.status, 200);
+    assert_eq!(lf_body.body, "{\"body\":\"a\\nb\"}");
+
+    // Other Expect values are ignored.
+    let expect_other = raw_request(
+        port,
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nExpect: banana\r\n\r\nabc",
+    );
+    assert_eq!(expect_other.status, 200);
+
+    // A pipelined second request is ignored: exactly one response.
+    let pipelined = raw_request(
+        port,
+        b"GET /x HTTP/1.1\r\nHost: a\r\n\r\nGET /x HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert_eq!(pipelined.status, 200);
+    assert_eq!(pipelined.body, "{\"ok\":true}");
+    server.stop().expect("stop");
+}
+
+#[test]
+fn locks_handler_status_range_reason_phrases_and_message_normalization() {
+    let mut app = quiet_app();
+    app.router_mut()
+        .get("/s100", |_| Ok(Response::new(100, "x")))
+        .expect("s100");
+    app.router_mut()
+        .get("/s199", |_| Ok(Response::new(199, "x")))
+        .expect("s199");
+    app.router_mut()
+        .get("/teapot", |_| Ok(Response::new(418, "tea")))
+        .expect("teapot");
+    app.router_mut()
+        .get("/s599", |_| Ok(Response::new(599, "edge")))
+        .expect("s599");
+    app.router_mut()
+        .get("/custom-handler-error", |_| {
+            Err(KianError::new(
+                ErrorCode::HandlerError,
+                "secret cause detail",
+            ))
+        })
+        .expect("custom");
+    app.router_mut()
+        .get("/config-error", |_| {
+            Err(KianError::new(
+                ErrorCode::ConfigInvalid,
+                "Invalid config: \"x\" must be y.",
+            ))
+        })
+        .expect("config");
+    app.router_mut()
+        .post("/echo", |req| {
+            Ok(Response::new(200, req.body.clone().unwrap_or_default()))
+        })
+        .expect("echo");
+    let server = serve(app);
+    let port = server.port();
+
+    for path in ["/s100", "/s199"] {
+        let res = raw_request(
+            port,
+            format!("GET {path} HTTP/1.1\r\nHost: a\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(res.status, 500, "{path}");
+        assert_eq!(
+            res.body,
+            "{\"error\":{\"code\":\"handler.error\",\"message\":\"Handler failed.\"}}"
+        );
+    }
+    let teapot = raw_request(port, b"GET /teapot HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert_eq!(teapot.status_line, "HTTP/1.1 418 I'm a Teapot");
+    let edge = raw_request(port, b"GET /s599 HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert_eq!(edge.status_line, "HTTP/1.1 599 Unknown");
+
+    let custom = raw_request(
+        port,
+        b"GET /custom-handler-error HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert_eq!(custom.status, 500);
+    assert_eq!(
+        custom.body,
+        "{\"error\":{\"code\":\"handler.error\",\"message\":\"Handler failed.\"}}"
+    );
+    let config = raw_request(port, b"GET /config-error HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert_eq!(config.status, 500);
+    assert_eq!(
+        config.body,
+        "{\"error\":{\"code\":\"config.invalid\",\"message\":\"Invalid config: \\\"x\\\" must be y.\"}}"
+    );
+
+    // Non-ASCII body round-trips; content-length counts bytes.
+    let body = "héllo 🍑";
+    let raw = format!(
+        "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let echo = raw_request(port, raw.as_bytes());
+    assert_eq!(echo.status, 200);
+    assert_eq!(echo.body, body);
+    assert_eq!(
+        echo.header("content-length"),
+        Some(body.len().to_string().as_str())
+    );
+    server.stop().expect("stop");
+}
+
+#[test]
+fn locks_app_stopped_after_bind_is_503() {
+    let mut app = quiet_app();
+    app.router_mut()
+        .get("/x", |_| Ok(Response::json(200, "{}")))
+        .expect("register");
+    app.start().expect("start");
+    let app = Arc::new(app);
+    let server = HttpServer::bind(Arc::clone(&app), ServerConfig::default()).expect("bind");
+    assert_eq!(
+        raw_request(server.port(), b"GET /x HTTP/1.1\r\nHost: a\r\n\r\n").status,
+        200
+    );
+    // Interior mutability: the shared app stops from this thread while
+    // the server holds its own Arc.
+    app.stop().expect("stop app");
+    let res = raw_request(server.port(), b"GET /x HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert_eq!(res.status, 503);
+    assert!(res.body.contains("\"code\":\"app.invalid_state\""));
+    server.stop().expect("stop server");
+}
+
+#[test]
+fn locks_concurrent_stop_stopping_observable_and_single_stopped_log() {
+    let sink = Arc::new(MemorySink::new());
+    struct Shared(Arc<MemorySink>);
+    impl kian_core::Sink for Shared {
+        fn write(&self, record: &kian_core::LogRecord) {
+            self.0.write(record);
+        }
+    }
+    let started = Arc::new(AtomicBool::new(false));
+    let mut app = App::with_logger(
+        AppConfig::new("demo").with_shutdown_timeout_ms(5000),
+        Logger::with_sink(LogLevel::Info, Box::new(Shared(Arc::clone(&sink)))),
+    )
+    .expect("valid config");
+    {
+        let started = Arc::clone(&started);
+        app.router_mut()
+            .get("/slow", move |_| {
+                started.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(400));
+                Ok(Response::json(200, "{\"slow\":true}"))
+            })
+            .expect("register");
+    }
+    let server = Arc::new(serve(app));
+    let port = server.port();
+    let client =
+        std::thread::spawn(move || raw_request(port, b"GET /slow HTTP/1.1\r\nHost: a\r\n\r\n"));
+    wait_until(&started);
+
+    let first = {
+        let server = Arc::clone(&server);
+        std::thread::spawn(move || server.stop().expect("first stop"))
+    };
+    // "stopping" is observable from another thread while draining.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.state() != ServerState::Stopping {
+        assert!(Instant::now() < deadline, "stopping never observed");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // A concurrent stop waits, then returns as a no-op.
+    server.stop().expect("concurrent stop");
+    first.join().expect("first stop thread");
+    assert_eq!(server.state(), ServerState::Stopped);
+    assert_eq!(client.join().expect("client").status, 200);
+    server.stop().expect("second stop");
+    let stopped: Vec<_> = sink
+        .records()
+        .into_iter()
+        .filter(|r| r.message == "http stopped")
+        .collect();
+    assert_eq!(stopped.len(), 1, "exactly one stopped log");
+    assert!(stopped[0]
+        .fields
+        .contains(&("host".to_string(), "127.0.0.1".to_string())));
+    assert!(stopped[0]
+        .fields
+        .contains(&("port".to_string(), port.to_string())));
+}
+
+#[test]
+fn locks_slow_handler_does_not_block_second_request_and_idle_gets_408() {
+    let mut app = quiet_app();
+    app.router_mut()
+        .get("/slow", |_| {
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(Response::json(200, "{\"slow\":true}"))
+        })
+        .expect("slow");
+    app.router_mut()
+        .get("/fast", |_| Ok(Response::json(200, "{\"fast\":true}")))
+        .expect("fast");
+    let server = serve_with(app, ServerConfig::default().with_request_timeout_ms(2000));
+    let port = server.port();
+    let slow =
+        std::thread::spawn(move || raw_request(port, b"GET /slow HTTP/1.1\r\nHost: a\r\n\r\n"));
+    std::thread::sleep(Duration::from_millis(50));
+    let fast_started = Instant::now();
+    let fast = raw_request(port, b"GET /fast HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert_eq!(fast.status, 200);
+    assert!(
+        fast_started.elapsed() < Duration::from_millis(300),
+        "fast request blocked behind slow handler"
+    );
+    assert_eq!(slow.join().expect("slow thread").status, 200);
+    server.stop().expect("stop");
+
+    // Idle connection (no bytes at all): 408 attempt, then close.
+    let mut app = quiet_app();
+    app.router_mut()
+        .get("/", |_| Ok(Response::json(200, "{}")))
+        .expect("register");
+    let server = serve_with(app, ServerConfig::default().with_request_timeout_ms(150));
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port())).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read idle response");
+    assert_eq!(parse_response(&raw).status, 408);
+    server.stop().expect("stop");
+}
+
+#[test]
+fn locks_failed_bind_logs_nothing() {
+    let sink = Arc::new(MemorySink::new());
+    struct Shared(Arc<MemorySink>);
+    impl kian_core::Sink for Shared {
+        fn write(&self, record: &kian_core::LogRecord) {
+            self.0.write(record);
+        }
+    }
+    let mut app = App::with_logger(
+        AppConfig::new("demo"),
+        Logger::with_sink(LogLevel::Info, Box::new(Shared(Arc::clone(&sink)))),
+    )
+    .expect("valid config");
+    app.router_mut()
+        .get("/", |_| Ok(Response::json(200, "{}")))
+        .expect("register");
+    let server = serve(app);
+    let other = quiet_app();
+    other.start().expect("start other");
+    let _ = HttpServer::bind(
+        Arc::new(other),
+        ServerConfig::default().with_port(server.port()),
+    )
+    .err()
+    .expect("bind fails");
+    assert_eq!(
+        sink.records()
+            .iter()
+            .filter(|r| r.message == "http listening")
+            .count(),
+        1,
+        "failed bind must not log listening"
+    );
+    server.stop().expect("stop");
 }

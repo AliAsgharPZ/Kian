@@ -554,7 +554,16 @@ test("http extra: handler headers preserved, content-length/connection overwritt
     assert.equal(res.headers.get("content-length"), "2");
     assert.equal(res.headers.get("connection"), "close");
     assert.equal(res.headers.get("transfer-encoding"), null);
+    assert.equal(res.headers.get("date"), null);
     assert.equal(await res.text(), "hi");
+    // Wire order: handler headers, then content-length, then connection.
+    const rawCustom = await rawRequest(
+      server.port,
+      "GET /custom HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    const head = rawCustom.raw.split("\r\n\r\n")[0] as string;
+    assert.ok(head.indexOf("x-custom:") < head.indexOf("content-length:"));
+    assert.ok(head.indexOf("content-length:") < head.indexOf("connection: close"));
 
     const empty = await rawRequest(
       server.port,
@@ -756,4 +765,277 @@ test("http extra: app stopped after serve -> 503 app.invalid_state", async () =>
   } finally {
     await server.stop();
   }
+});
+
+test("http locks: option caps, whitespace host, validation order config before app state", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/x", () => jsonResponse(200, {}));
+  });
+  try {
+    for (const [options, key] of [
+      [{ maxBodyBytes: 2147483648 }, "maxBodyBytes"],
+      [{ requestTimeoutMs: 2147483648 }, "requestTimeoutMs"],
+      [{ host: "   " }, "host"],
+    ] as Array<[ServeOptions, string]>) {
+      await assert.rejects(serve(app, options), (err: unknown) => {
+        assert.ok(err instanceof KianError);
+        assert.equal(err.code, "config.invalid");
+        assert.equal(err.details.key, key);
+        assert.equal(
+          err.details.expected,
+          key === "host"
+            ? "a non-empty string"
+            : "an integer between 1 and 2147483647",
+        );
+        return true;
+      });
+    }
+    // The cap itself is accepted.
+    const capped = await serve(app, {
+      maxBodyBytes: 2147483647,
+      requestTimeoutMs: 2147483647,
+    });
+    await capped.stop();
+  } finally {
+    app.stop();
+  }
+  // Invalid options beat a non-running app (config -> app state -> bind).
+  const configured = createApp({ name: "not-running" }, { logSink: () => {} });
+  await assert.rejects(
+    serve(configured, { maxBodyBytes: 0 }),
+    (err: unknown) => err instanceof KianError && err.code === "config.invalid",
+  );
+});
+
+test("http locks: host() is the configured host verbatim (IPv6), getters readable after stop", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/x", () => jsonResponse(200, { ok: true }));
+  });
+  const server = await serve(app, { host: "::1" });
+  assert.equal(server.host, "::1");
+  assert.ok(server.port > 0);
+  const res = await fetch(`http://[::1]:${server.port}/x`);
+  assert.equal(res.status, 200);
+  await res.text();
+  const { host, port } = server;
+  await server.stop();
+  assert.equal(server.state, "stopped");
+  assert.equal(server.host, host);
+  assert.equal(server.port, port);
+  app.stop();
+});
+
+test("http locks: strict parser (version, CRLF, colon space, Host, target, method case, header count, ASCII)", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/x", () => jsonResponse(200, { ok: true }));
+    a.router.post("/echo", (req) => jsonResponse(200, { body: req.body ?? null }));
+  });
+  await withServer(app, {}, async (server) => {
+    const malformed = errorJson("http.bad_request", "Malformed HTTP request.");
+    const cases: Array<[string, string | Buffer, number, string]> = [
+      ["HTTP/1.0", "GET /x HTTP/1.0\r\nHost: a\r\n\r\n", 400, malformed],
+      ["LF only", "GET /x HTTP/1.1\nHost: a\n\n", 400, malformed],
+      ["space before colon", "GET /x HTTP/1.1\r\nHost: a\r\nX-A : v\r\n\r\n", 400, malformed],
+      ["missing Host", "GET /x HTTP/1.1\r\nX-A: v\r\n\r\n", 400, malformed],
+      [
+        "OPTIONS *",
+        "OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n",
+        400,
+        errorJson("http.bad_request", 'Request target must start with "/".'),
+      ],
+      [
+        "lowercase method",
+        "get /x HTTP/1.1\r\nHost: a\r\n\r\n",
+        501,
+        errorJson("http.method_not_supported", "Method get is not supported."),
+      ],
+      [
+        "non-ASCII header value",
+        Buffer.from("GET /x HTTP/1.1\r\nHost: a\r\nX-A: caf\xe9\r\n\r\n", "latin1"),
+        400,
+        malformed,
+      ],
+      [
+        "transfer-encoding with content-length",
+        "POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n" +
+          "Content-Length: 3\r\n\r\nabc",
+        400,
+        errorJson(
+          "http.bad_request",
+          "Chunked transfer-encoding is not supported.",
+        ),
+      ],
+    ];
+    for (const [name, raw, status, body] of cases) {
+      const res = await rawRequest(server.port, raw);
+      assert.equal(res.status, status, name);
+      assert.equal(res.body, body, name);
+    }
+
+    // Exactly 100 headers accepted, 101 -> 431.
+    const headers = (n: number): string =>
+      "GET /x HTTP/1.1\r\nHost: a\r\n" +
+      Array.from({ length: n }, (_, i) => `X-H${i}: v\r\n`).join("") +
+      "\r\n";
+    assert.equal((await rawRequest(server.port, headers(99))).status, 200);
+    const tooMany = await rawRequest(server.port, headers(100));
+    assert.equal(tooMany.status, 431);
+    assert.equal(
+      tooMany.body,
+      errorJson("http.headers_too_large", "Request headers are too large."),
+    );
+
+    // Content-Length with leading zeros is a single valid value.
+    const leadingZeros = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 0003\r\n\r\nabc",
+    );
+    assert.equal(leadingZeros.status, 200);
+    assert.deepEqual(JSON.parse(leadingZeros.body), { body: "abc" });
+
+    // A bare LF inside the body is fine (CRLF rule is headers-only).
+    const lfBody = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\na\nb",
+    );
+    assert.equal(lfBody.status, 200);
+    assert.deepEqual(JSON.parse(lfBody.body), { body: "a\nb" });
+
+    // Other Expect values are ignored (no 100, request proceeds).
+    const expectOther = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n" +
+        "Expect: banana\r\n\r\nabc",
+    );
+    assert.equal(expectOther.status, 200);
+    assert.ok(!expectOther.raw.includes("100 Continue"));
+
+    // A pipelined second request is ignored: exactly one response.
+    const pipelined = await rawRequest(
+      server.port,
+      "GET /x HTTP/1.1\r\nHost: a\r\n\r\nGET /x HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert.equal(pipelined.status, 200);
+    assert.equal(pipelined.raw.split("HTTP/1.1").length - 1, 1);
+  });
+});
+
+test("http locks: handler status 200..599, reason phrases, error message normalization", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/s100", () => ({ status: 100, headers: {}, body: "x" }));
+    a.router.get("/s199", () => ({ status: 199, headers: {}, body: "x" }));
+    a.router.get("/teapot", () => ({ status: 418, headers: {}, body: "tea" }));
+    a.router.get("/s599", () => ({ status: 599, headers: {}, body: "edge" }));
+    a.router.get("/custom-handler-error", () => {
+      throw new KianError("handler.error", "secret cause detail");
+    });
+    a.router.get("/config-error", () => {
+      throw new KianError("config.invalid", "Invalid config: \"x\" must be y.");
+    });
+    a.router.post("/echo", (req) => ({
+      status: 200,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+      body: req.body ?? "",
+    }));
+  });
+  await withServer(app, {}, async (server, base) => {
+    for (const path of ["/s100", "/s199"]) {
+      const res = await fetch(`${base}${path}`);
+      assert.equal(res.status, 500, path);
+      assert.equal(await res.text(), errorJson("handler.error", "Handler failed."));
+    }
+    const teapot = await rawRequest(
+      server.port,
+      "GET /teapot HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert.ok(teapot.raw.startsWith("HTTP/1.1 418 I'm a Teapot\r\n"));
+    const edge = await rawRequest(
+      server.port,
+      "GET /s599 HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert.ok(edge.raw.startsWith("HTTP/1.1 599 Unknown\r\n"));
+
+    const custom = await fetch(`${base}/custom-handler-error`);
+    assert.equal(custom.status, 500);
+    assert.equal(await custom.text(), errorJson("handler.error", "Handler failed."));
+
+    const config = await fetch(`${base}/config-error`);
+    assert.equal(config.status, 500);
+    assert.equal(
+      await config.text(),
+      errorJson("config.invalid", "Invalid config: \"x\" must be y."),
+    );
+
+    // Non-ASCII body round-trips; content-length counts bytes.
+    const echo = await fetch(`${base}/echo`, { method: "POST", body: "héllo 🍑" });
+    assert.equal(echo.status, 200);
+    const text = await echo.text();
+    assert.equal(text, "héllo 🍑");
+    assert.equal(echo.headers.get("content-length"), String(Buffer.byteLength(text)));
+  });
+});
+
+test("http locks: slow handler does not block a second request; idle connection gets 408", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/slow", async () => {
+      await delay(250);
+      return jsonResponse(200, { slow: true });
+    });
+    a.router.get("/fast", () => jsonResponse(200, { fast: true }));
+  });
+  await withServer(app, { requestTimeoutMs: 120 }, async (server, base) => {
+    const order: string[] = [];
+    const slow = fetch(`${base}/slow`).then(async (res) => {
+      order.push("slow");
+      return res.text();
+    });
+    await delay(30);
+    const fast = await fetch(`${base}/fast`);
+    order.push("fast");
+    assert.equal(fast.status, 200);
+    await fast.text();
+    await slow;
+    assert.deepEqual(order, ["fast", "slow"]);
+
+    // Idle connection (no bytes at all): 408 attempt, then close.
+    const idle = await new Promise<string>((resolve, reject) => {
+      const socket = net.connect(server.port, "127.0.0.1");
+      const chunks: Buffer[] = [];
+      const timer = setTimeout(() => {
+        socket.destroy();
+        reject(new Error("idle connection not closed"));
+      }, 3000);
+      socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+      socket.on("error", () => {});
+      socket.on("close", () => {
+        clearTimeout(timer);
+        resolve(Buffer.concat(chunks).toString("latin1"));
+      });
+    });
+    assert.equal(parseRaw(idle).status, 408);
+  });
+});
+
+test("http locks: stopped log fields, second stop logs nothing, failed bind logs nothing", async () => {
+  const records: LogRecord[] = [];
+  const app = makeApp(
+    (a) => {
+      a.router.get("/x", () => jsonResponse(200, {}));
+    },
+    {},
+    records,
+  );
+  const server = await serve(app, {});
+  await assert.rejects(serve(app, { port: server.port }));
+  assert.equal(
+    records.filter((r) => r.message === "http listening").length,
+    1,
+    "failed bind must not log listening",
+  );
+  await server.stop();
+  await server.stop();
+  const stopped = records.filter((r) => r.message === "http stopped");
+  assert.equal(stopped.length, 1);
+  assert.deepEqual(stopped[0]?.fields, { host: "127.0.0.1", port: server.port });
+  app.stop();
 });

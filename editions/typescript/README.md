@@ -24,7 +24,11 @@ bodies (`{"error":{"code","message"}}`) mapped from structured error codes
 `http.headers_too_large`, `http.request_timeout`, `http.bind_failed`), 1 MiB default
 body limit, 16 KiB header-block limit, `Expect: 100-continue`, graceful `stop()` that
 drains in-flight requests up to `shutdownTimeoutMs` then force-closes. The app must be
-`running` to serve; stopping the server does not stop the app. 53 tests total.
+`running` to serve; stopping the server does not stop the app. FireFox parity
+locks applied (exact wire messages, validation order, 2^31-1 option caps,
+strict HTTP/1.1 parser, handler status 200..599, absolute accept timeout).
+Unknown option keys, a non-string host and a port above 65535 are TS-only
+rejections. 59 tests total.
 
 **Slice 2 — schema & validation (2026-12-17).** `s.string/number/integer/boolean/enum/array/object` + `optional()/nullable()/default()`, `validate()` collects every field error (`validation.required|type|enum|range|length|unknown_field`, deterministic order, unknown fields rejected, no coercion, string length in code points), `parse()` throws one `validation.failed`; invalid schemas fail at construction with `schema.invalid`. `Infer<typeof schema>` gives the typed value.
 
@@ -41,7 +45,7 @@ in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host
 ```sh
 cd editions/typescript/packages/core
 npm install   # dev-only: typescript + @types/node
-npm test      # node:test, 53 tests
+npm test      # node:test, 59 tests
 npm run typecheck
 node examples/demo.ts   # 200 {"id":"42"}
 ```

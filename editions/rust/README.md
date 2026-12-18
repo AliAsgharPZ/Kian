@@ -28,7 +28,11 @@ zero external crates. HTTP/1.1, one request per connection (`connection: close`,
 422/503/500 mapping), handler panics caught as 500 `handler.error`, invalid handler
 status/headers also 500. Graceful `stop()` (idempotent) drains in-flight requests up to
 the app's `shutdown_timeout_ms`, then force-closes remaining sockets; dropping the
-server releases the listening port. 18 HTTP tests over real sockets, 48 tests total.
+server releases the listening port. FireFox parity locks applied (exact wire
+messages, validation order, 2^31-1 option caps, strict HTTP/1.1 parser,
+handler status 200..599, absolute accept timeout, interior-mutability
+`stop(&self)`/app lifecycle so stopping is observable and concurrent).
+26 HTTP tests over real sockets, 56 tests total.
 
 **Slice 2 — schema & validation (2026-12-17).** `Schema::string/number/integer/boolean/enumeration/array/object` + `optional()/nullable()/default()`, `validate()` collects every field error (`validation.required|type|enum|range|length|unknown_field`, deterministic order, unknown fields rejected, no coercion, string length in code points), `parse()` returns one `validation.failed`; invalid schemas fail at construction with `schema.invalid`. Input/output is the kernel `Value` enum (adapters convert at the boundary). 19 tests.
 
