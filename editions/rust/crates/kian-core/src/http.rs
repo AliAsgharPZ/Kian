@@ -417,8 +417,8 @@ fn read_request(
     max_body_bytes: usize,
     deadline: Instant,
 ) -> std::result::Result<Request, Flow> {
-    let (header_block, mut body) = read_header_block(stream, deadline)?;
-    let parsed = parse_header_block(&header_block)?;
+    let (header_block, mut body) = read_header_block(stream, deadline, max_body_bytes)?;
+    let parsed = parse_header_block(&header_block, max_body_bytes)?;
 
     // Origin-form target only: absolute-form and `OPTIONS *` are 400,
     // checked before the method (lowercase `get /` is still 501).
@@ -525,15 +525,27 @@ fn read_request(
 fn read_header_block(
     stream: &mut TcpStream,
     deadline: Instant,
+    max_body_bytes: usize,
 ) -> std::result::Result<(Vec<u8>, Vec<u8>), Flow> {
     let mut buffer: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 8192];
+    // One read must be able to see past the 16384 cap, so byte overflow
+    // in the same client write outranks bare CR/LF in it (Amendment 3),
+    // matching the TypeScript edition's socket data chunks.
+    let mut chunk = vec![0u8; 65536];
     loop {
-        // CRLF line endings only: a bare LF (or a CR not followed by LF)
-        // in the header block is malformed as soon as it is visible, not
-        // at the timeout. Body bytes already read past the terminator
-        // are not scanned.
-        let scan_len = find_header_end(&buffer)
+        // Amendment 3 order within one chunk: byte overflow (431)
+        // before any content judgment, bare CR/LF (400) next, then
+        // wire-order line judgment. Body bytes already read past the
+        // terminator are not scanned.
+        let header_end = find_header_end(&buffer);
+        if let Some((_, total_len)) = header_end {
+            if total_len > MAX_HEADER_BYTES {
+                return Err(headers_too_large());
+            }
+        } else if buffer.len() > MAX_HEADER_BYTES {
+            return Err(headers_too_large());
+        }
+        let scan_len = header_end
             .map(|(_, total_len)| total_len)
             .unwrap_or(buffer.len());
         for (i, byte) in buffer[..scan_len].iter().enumerate() {
@@ -544,24 +556,16 @@ fn read_header_block(
                 return Err(malformed());
             }
         }
-        if let Some((header_len, total_len)) = find_header_end(&buffer) {
-            if total_len > MAX_HEADER_BYTES {
-                return Err(headers_too_large());
-            }
+        if let Some((header_len, total_len)) = header_end {
             let body = buffer.split_off(total_len);
             buffer.truncate(header_len);
             return Ok((buffer, body));
         }
-        if buffer.len() > MAX_HEADER_BYTES {
-            return Err(headers_too_large());
-        }
-        // Lock 9: judge complete lines before the header block
-        // completes, so a broken request line or the 101st header gets
-        // its locked error immediately, not the request timeout. A
-        // genuinely undiagnosable partial request still waits (and
-        // eventually gets the generic result or 408), never a more
-        // specific error than the TypeScript edition gives.
-        validate_complete_lines(&buffer)?;
+        // Locks 9 + Amendment 3: judge complete lines before the header
+        // block completes, in wire order (syntax, target/method, count,
+        // TE/CL semantics), so a stalled client gets the locked error
+        // for the defect already visible, not the request timeout.
+        validate_complete_lines(&buffer, max_body_bytes)?;
         let remaining = remaining(deadline)?;
         set_read_timeout(stream, remaining);
         match stream.read(&mut chunk) {
@@ -652,10 +656,10 @@ fn validate_request_line(line: &[u8]) -> std::result::Result<(), Flow> {
     Ok(())
 }
 
-/// One header line; returns the lowercased name. No space before the
-/// colon (it would make `name` a non-token), ASCII values only, no
-/// controls besides tab.
-fn header_line_name(line: &[u8]) -> std::result::Result<String, Flow> {
+/// One header line; returns lowercased name + trimmed value. No space
+/// before the colon (it would make `name` a non-token), ASCII values
+/// only, no controls besides tab.
+fn header_line(line: &[u8]) -> std::result::Result<(String, String), Flow> {
     let text = std::str::from_utf8(line).map_err(|_| malformed())?;
     if text.is_empty() || text.starts_with(' ') || text.starts_with('\t') {
         return Err(malformed());
@@ -672,12 +676,81 @@ fn header_line_name(line: &[u8]) -> std::result::Result<String, Flow> {
     {
         return Err(malformed());
     }
-    Ok(name.to_ascii_lowercase())
+    Ok((name.to_ascii_lowercase(), value.to_string()))
 }
 
-/// Lock 9 early validation: complete CRLF-terminated lines already in
-/// the buffer are judged now; a partial last line is not.
-fn validate_complete_lines(buffer: &[u8]) -> std::result::Result<(), Flow> {
+/// Amendment 3 wire-order judgment, identical in both editions and
+/// applied to complete heads and to the complete lines of a partial
+/// head alike: request-line syntax -> target -> method, then header
+/// lines in wire order (101st line -> 431 before its syntax; each of
+/// the first 100: syntax, then that line's TE/CL semantics). Missing
+/// Host is judged only on a complete head. Bare CR/LF and byte
+/// overflow are judged by the caller before this (overflow first).
+fn judge_head_lines(
+    lines: &[&[u8]],
+    complete: bool,
+    max_body_bytes: usize,
+) -> std::result::Result<(), Flow> {
+    let Some((request_line, header_lines)) = lines.split_first() else {
+        return if complete { Err(malformed()) } else { Ok(()) };
+    };
+    validate_request_line(request_line)?;
+    // Validated above: ASCII, exactly three space-separated parts.
+    let request_text = std::str::from_utf8(request_line).map_err(|_| malformed())?;
+    let mut parts = request_text.split(' ');
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("");
+    if !target.starts_with('/') {
+        return Err(bad_request("Request target must start with \"/\"."));
+    }
+    if !matches!(method, "GET" | "POST" | "PUT" | "DELETE") {
+        return Err(Flow::Respond(KianError::new(
+            ErrorCode::HttpMethodNotSupported,
+            format!("Method {method} is not supported."),
+        )));
+    }
+    let mut host_seen = false;
+    let mut content_length_seen = false;
+    for (index, line) in header_lines.iter().enumerate() {
+        if index >= MAX_HEADERS {
+            return Err(headers_too_large());
+        }
+        let (name, value) = header_line(line)?;
+        if name == "host" {
+            host_seen = true;
+        }
+        if name == "transfer-encoding" {
+            if value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("chunked"))
+            {
+                return Err(bad_request("Chunked transfer-encoding is not supported."));
+            }
+            return Err(bad_request("Transfer-encoding is not supported."));
+        }
+        if name == "content-length" {
+            if content_length_seen {
+                return Err(bad_request("Invalid Content-Length."));
+            }
+            content_length_seen = true;
+            if parse_content_length(&value)? > max_body_bytes as u64 {
+                return Err(Flow::Respond(KianError::new(
+                    ErrorCode::HttpPayloadTooLarge,
+                    "Request body is too large.",
+                )));
+            }
+        }
+    }
+    if complete && !host_seen {
+        return Err(malformed());
+    }
+    Ok(())
+}
+
+/// Locks 9 + Amendment 3 early validation: complete CRLF-terminated
+/// lines already in the buffer are judged now; a partial last line is
+/// not (bare CR/LF inside it was judged by the caller).
+fn validate_complete_lines(buffer: &[u8], max_body_bytes: usize) -> std::result::Result<(), Flow> {
     let mut lines: Vec<&[u8]> = Vec::new();
     let mut start = 0;
     let mut i = 0;
@@ -690,17 +763,7 @@ fn validate_complete_lines(buffer: &[u8]) -> std::result::Result<(), Flow> {
             i += 1;
         }
     }
-    let Some((request_line, header_lines)) = lines.split_first() else {
-        return Ok(());
-    };
-    validate_request_line(request_line)?;
-    for (index, line) in header_lines.iter().enumerate() {
-        if index >= MAX_HEADERS {
-            return Err(headers_too_large());
-        }
-        header_line_name(line)?;
-    }
-    Ok(())
+    judge_head_lines(&lines, false, max_body_bytes)
 }
 
 struct ParsedHead {
@@ -710,7 +773,10 @@ struct ParsedHead {
     headers: Vec<(String, String)>,
 }
 
-fn parse_header_block(block: &[u8]) -> std::result::Result<ParsedHead, Flow> {
+fn parse_header_block(
+    block: &[u8],
+    max_body_bytes: usize,
+) -> std::result::Result<ParsedHead, Flow> {
     // CRLF only (the reader already rejected bare LF/CR; re-check here so
     // the parser is strict on its own).
     let mut lines: Vec<&[u8]> = Vec::new();
@@ -732,10 +798,8 @@ fn parse_header_block(block: &[u8]) -> std::result::Result<ParsedHead, Flow> {
         }
     }
     lines.push(&block[start..]);
-    let Some((request_line, header_lines)) = lines.split_first() else {
-        return Err(malformed());
-    };
-    validate_request_line(request_line)?;
+    judge_head_lines(&lines, true, max_body_bytes)?;
+    let (request_line, header_lines) = lines.split_first().expect("judged non-empty");
     // Validated above: ASCII, exactly three space-separated parts.
     let request_text = std::str::from_utf8(request_line).map_err(|_| malformed())?;
     let mut parts = request_text.split(' ');
@@ -743,21 +807,7 @@ fn parse_header_block(block: &[u8]) -> std::result::Result<ParsedHead, Flow> {
     let target = parts.next().unwrap_or("");
     let mut headers = Vec::new();
     for line in header_lines {
-        if headers.len() >= MAX_HEADERS {
-            return Err(headers_too_large());
-        }
-        let name = header_line_name(line)?;
-        // Validated above: ASCII header line with a colon.
-        let text = std::str::from_utf8(line).map_err(|_| malformed())?;
-        let value = text
-            .split_once(':')
-            .map(|(_, value)| value.trim_matches([' ', '\t']))
-            .unwrap_or("");
-        headers.push((name, value.to_string()));
-    }
-    // Host is required (HTTP/1.1).
-    if !headers.iter().any(|(name, _)| name == "host") {
-        return Err(malformed());
+        headers.push(header_line(line)?);
     }
     Ok(ParsedHead {
         method: method.to_string(),

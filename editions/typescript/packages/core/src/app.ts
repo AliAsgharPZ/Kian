@@ -12,7 +12,8 @@ export interface CreateAppOptions {
 /**
  * App lifecycle: created -> configured -> running -> stopping -> stopped.
  * Illegal transitions return `app.invalid_state`; stop() is idempotent
- * from `stopped`.
+ * from `stopping` and `stopped` (concurrent stop calls all succeed,
+ * exactly one stopping->stopped transition; Amendment 3).
  */
 export class App {
   readonly config: AppConfig;
@@ -55,7 +56,7 @@ export class App {
   }
 
   stop(): void {
-    if (this.#state === "stopped") return;
+    if (this.#state === "stopping" || this.#state === "stopped") return;
     if (this.#state !== "running") throw this.#invalidState("stop");
     this.#transition("stopping");
     this.#transition("stopped");

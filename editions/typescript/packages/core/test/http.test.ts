@@ -1106,3 +1106,212 @@ test("http locks 9-10: pre-header-block mapping, non-ASCII target", async () => 
     assert.equal(encoded.status, 404, "percent-encoded target unaffected");
   });
 });
+
+test("http amendment 3: wire-order precedence, semantic stall, app stop, exact bodies", async () => {
+  const app = makeApp((a) => {
+    a.router.get("/x", () => jsonResponse(200, { ok: true }));
+    a.router.post("/echo", (req) =>
+      jsonResponse(200, {
+        body: req.body ?? null,
+        cookie: req.headers?.["cookie"] ?? null,
+      }),
+    );
+    a.router.get("/framing", () => ({
+      status: 200,
+      headers: {
+        "Content-Length": "999",
+        CONNECTION: "keep-alive",
+        "Transfer-Encoding": "chunked",
+        "x-kept": "yes",
+      },
+      body: "hi",
+    }));
+    a.router.get("/not-modified", () => ({
+      status: 304,
+      headers: {},
+      body: "ignored",
+    }));
+  });
+  await withServer(app, { maxBodyBytes: 8 }, async (server) => {
+    const malformed = errorJson("http.bad_request", "Malformed HTTP request.");
+    const tooLarge = errorJson(
+      "http.headers_too_large",
+      "Request headers are too large.",
+    );
+    const invalidCl = errorJson("http.bad_request", "Invalid Content-Length.");
+    const payload = errorJson(
+      "http.payload_too_large",
+      "Request body is too large.",
+    );
+    const check = async (
+      name: string,
+      raw: string | Buffer,
+      status: number,
+      body: string,
+    ): Promise<void> => {
+      const res = await rawRequest(server.port, raw);
+      assert.equal(res.status, status, name);
+      assert.equal(res.body, body, name);
+    };
+
+    // 1) Count vs malformed: sequential in both complete and partial
+    // heads. Malformed within the first 100 -> 400 even with 101 total;
+    // the 101st line itself malformed -> 431 before its syntax.
+    const valid = (n: number, from = 0): string =>
+      Array.from({ length: n }, (_, i) => `X-H${from + i}: v\r\n`).join("");
+    const malformedEarly =
+      "GET /x HTTP/1.1\r\nHost: a\r\n" + valid(49) + "Bad Header: v\r\n" + valid(50, 49);
+    await check("malformed in first 100, complete", malformedEarly + "\r\n", 400, malformed);
+    await check("malformed in first 100, partial", malformedEarly, 400, malformed);
+    const malformed101 =
+      "GET /x HTTP/1.1\r\nHost: a\r\n" + valid(99) + "Bad Header: v\r\n";
+    await check("101st malformed, complete", malformed101 + "\r\n", 431, tooLarge);
+    await check("101st malformed, partial", malformed101, 431, tooLarge);
+
+    // 2) Semantic defects judged when their line completes, no blank
+    // line, no waiting for the timeout (rawRequest would time out).
+    await check(
+      "unknown method stall",
+      "PATCH /x HTTP/1.1\r\n",
+      501,
+      errorJson("http.method_not_supported", "Method PATCH is not supported."),
+    );
+    await check(
+      "bad CL stall",
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n",
+      400,
+      invalidCl,
+    );
+    await check(
+      "duplicate CL stall",
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 1\r\n",
+      400,
+      invalidCl,
+    );
+    await check(
+      "CL over limit stall, exact 413 body",
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 100\r\n",
+      413,
+      payload,
+    );
+    await check(
+      "chunked TE stall",
+      "POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n",
+      400,
+      errorJson("http.bad_request", "Chunked transfer-encoding is not supported."),
+    );
+
+    // 3) Method/target outrank bad CL; first defect in wire order wins.
+    await check(
+      "PATCH + bad CL",
+      "PATCH /x HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
+      501,
+      errorJson("http.method_not_supported", "Method PATCH is not supported."),
+    );
+    await check(
+      "OPTIONS * + bad CL",
+      "OPTIONS * HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
+      400,
+      errorJson("http.bad_request", 'Request target must start with "/".'),
+    );
+    await check(
+      "bad CL before malformed header",
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\nBad Header: v\r\n\r\n",
+      400,
+      invalidCl,
+    );
+    await check(
+      "malformed header before bad CL",
+      "POST /echo HTTP/1.1\r\nHost: a\r\nBad Header: v\r\nContent-Length: abc\r\n\r\n",
+      400,
+      malformed,
+    );
+
+    // 4) Bare LF + byte overflow in one chunk -> 431 (overflow first).
+    await check(
+      "bare LF + overflow same chunk",
+      "GET /x HTTP/1.1\nHost: a\r\nX-Pad: " + "a".repeat(20000) + "\r\n\r\n",
+      431,
+      tooLarge,
+    );
+
+    // Smaller gaps: CL grammar edges.
+    for (const value of ["+3", "3.0", "-1", "", "3 3", "0x3"]) {
+      await check(
+        `CL grammar ${JSON.stringify(value)}`,
+        `POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: ${value}\r\n\r\n`,
+        400,
+        invalidCl,
+      );
+    }
+    await check(
+      "huge CL digits",
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 999999999999999999999999\r\n\r\n",
+      413,
+      payload,
+    );
+    const ows = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: \t 3 \t\r\n\r\nabc",
+    );
+    assert.equal(ows.status, 200, "CL OWS-trimmed valid");
+
+    // Duplicate Cookie joined ", ".
+    const cookie = await rawRequest(
+      server.port,
+      "POST /echo HTTP/1.1\r\nHost: a\r\nCookie: a=1\r\nCookie: b=2\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert.equal(cookie.status, 200);
+    assert.equal(JSON.parse(cookie.body).cookie, "a=1, b=2");
+
+    // Handler case-variant framing headers stripped; ours exactly once.
+    const framing = await rawRequest(
+      server.port,
+      "GET /framing HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert.equal(framing.status, 200);
+    assert.equal(framing.body, "hi");
+    const framingHead = (framing.raw.split("\r\n\r\n")[0] as string).toLowerCase();
+    assert.equal(framingHead.split("content-length:").length - 1, 1);
+    assert.equal(framingHead.split("connection:").length - 1, 1);
+    assert.ok(!framingHead.includes("transfer-encoding:"));
+    assert.ok(framingHead.includes("x-kept: yes"));
+    assert.equal(framing.headers.get("content-length"), "2");
+    assert.equal(framing.headers.get("connection"), "close");
+
+    // 304: empty body, content-length 0.
+    const notModified = await rawRequest(
+      server.port,
+      "GET /not-modified HTTP/1.1\r\nHost: a\r\n\r\n",
+    );
+    assert.equal(notModified.status, 304);
+    assert.equal(notModified.body, "");
+    assert.equal(notModified.headers.get("content-length"), "0");
+  });
+
+  // Exact 408 body (valid partial head, no earlier defect).
+  const slowApp = makeApp((a) => {
+    a.router.get("/x", () => jsonResponse(200, { ok: true }));
+  });
+  await withServer(slowApp, { requestTimeoutMs: 60 }, async (server) => {
+    const res = await rawRequest(server.port, "GET /x HTTP/1.1\r\nHost: a\r\n");
+    assert.equal(res.status, 408);
+    assert.equal(
+      res.body,
+      errorJson("http.request_timeout", "Request timed out."),
+    );
+  });
+
+  // 5) Concurrent App stop: all succeed, one stopping->stopped.
+  const stopApp = makeApp(() => {});
+  await Promise.all([
+    Promise.resolve().then(() => stopApp.stop()),
+    Promise.resolve().then(() => stopApp.stop()),
+  ]);
+  stopApp.stop();
+  assert.equal(stopApp.state, "stopped");
+  assert.deepEqual(
+    stopApp.stateHistory.filter((s) => s === "stopping" || s === "stopped"),
+    ["stopping", "stopped"],
+  );
+});

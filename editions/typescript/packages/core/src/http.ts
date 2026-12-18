@@ -325,8 +325,8 @@ function validateRequestLine(line: string): ErrorSpec | null {
   return null;
 }
 
-/** One header line; returns the lowercased name, or null if malformed. */
-function headerLineName(line: string): string | null {
+/** One header line; returns lowercased name + trimmed value, or null. */
+function headerLine(line: string): { name: string; value: string } | null {
   if (line === "" || line.startsWith(" ") || line.startsWith("\t")) {
     return null;
   }
@@ -341,52 +341,122 @@ function headerLineName(line: string): string | null {
       return null;
     }
   }
-  return name.toLowerCase();
+  return { name: name.toLowerCase(), value };
 }
 
-function validateRawHead(state: ConnectionState): ErrorSpec | null {
-  const raw = state.headerRaw;
-  if (raw === null) return badRequest();
-  if (raw.replaceAll("\r\n", "").includes("\r") ||
-      raw.replaceAll("\r\n", "").includes("\n")) {
-    return badRequest();
-  }
-  const lines = raw.slice(0, -4).split("\r\n");
-  const requestError = validateRequestLine(lines[0] as string);
-  if (requestError !== null) return requestError;
-  const headerLines = lines.slice(1);
-  if (headerLines.length > MAX_HEADERS) return headersTooLarge();
-  let hostSeen = false;
-  for (const line of headerLines) {
-    const name = headerLineName(line);
-    if (name === null) return badRequest();
-    if (name === "host") hostSeen = true;
-  }
-  if (!hostSeen) return badRequest();
-  return null;
+/** Content-Length digit string (leading zeros OK) above the cap? String
+ * comparison, so absurdly long digit strings read as too large, never
+ * as a wrapped or infinite number. */
+function contentLengthTooLarge(digits: string, maxBodyBytes: number): boolean {
+  const normalized = digits.replace(/^0+/, "") || "0";
+  const cap = String(maxBodyBytes);
+  return (
+    normalized.length > cap.length ||
+    (normalized.length === cap.length && normalized > cap)
+  );
 }
 
 /**
- * Lock 9: before the header block completes, a diagnosable defect in a
- * complete line maps to its own locked error (header count overflow ->
- * 431, broken request/header line -> generic malformed) instead of
- * waiting for the timeout or a generic parser rejection. Only complete
- * CRLF-terminated lines are judged; a partial last line is not.
+ * Amendment 3 wire-order judgment, identical in both editions and applied
+ * to complete heads and to the complete lines of a partial head alike:
+ * request-line syntax -> target -> method, then header lines in wire
+ * order (101st line -> 431 before its syntax; each of the first 100:
+ * syntax, then that line's TE/CL semantics). Missing Host is judged only
+ * on a complete head. Bare CR/LF and byte overflow are judged by the
+ * caller before this, in that order (overflow first).
  */
-function validatePartialHead(buffered: Buffer): ErrorSpec | null {
-  const lines = buffered.toString("latin1").split("\r\n");
-  const complete = lines.slice(0, -1);
-  if (complete.length === 0) return null;
-  const requestError = validateRequestLine(complete[0] as string);
+function judgeHeadLines(
+  lines: string[],
+  complete: boolean,
+  maxBodyBytes: number,
+): ErrorSpec | null {
+  if (lines.length === 0) return complete ? badRequest() : null;
+  const requestLine = lines[0] as string;
+  const requestError = validateRequestLine(requestLine);
   if (requestError !== null) return requestError;
-  const headerLines = complete.slice(1);
+  const [method, target] = requestLine.split(" ") as [string, string, string];
+  if (!target.startsWith("/")) {
+    return badRequest('Request target must start with "/".');
+  }
+  if (!SUPPORTED_METHODS.has(method)) {
+    return {
+      status: 501,
+      code: "http.method_not_supported",
+      message: `Method ${method} is not supported.`,
+    };
+  }
+  let hostSeen = false;
+  let contentLengthSeen = false;
+  const headerLines = lines.slice(1);
   for (let i = 0; i < headerLines.length; i++) {
     if (i >= MAX_HEADERS) return headersTooLarge();
-    if (headerLineName(headerLines[i] as string) === null) {
-      return badRequest();
+    const header = headerLine(headerLines[i] as string);
+    if (header === null) return badRequest();
+    if (header.name === "host") hostSeen = true;
+    if (header.name === "transfer-encoding") {
+      const tokens = header.value.split(",").map((t) => t.trim().toLowerCase());
+      return badRequest(
+        tokens.includes("chunked")
+          ? "Chunked transfer-encoding is not supported."
+          : "Transfer-encoding is not supported.",
+      );
+    }
+    if (header.name === "content-length") {
+      if (contentLengthSeen || !/^\d+$/.test(header.value)) {
+        return badRequest("Invalid Content-Length.");
+      }
+      contentLengthSeen = true;
+      if (contentLengthTooLarge(header.value, maxBodyBytes)) {
+        return {
+          status: 413,
+          code: "http.payload_too_large",
+          message: "Request body is too large.",
+        };
+      }
     }
   }
+  if (complete && !hostSeen) return badRequest();
   return null;
+}
+
+function hasBareCrLf(raw: string, allowTrailingCr: boolean): boolean {
+  const stripped = raw.replaceAll("\r\n", "");
+  if (stripped.includes("\n")) return true;
+  const cr = stripped.indexOf("\r");
+  if (cr < 0) return false;
+  // A CR as the very last buffered byte may pair with LF in the next chunk.
+  return !(allowTrailingCr && cr === stripped.length - 1);
+}
+
+function validateRawHead(
+  state: ConnectionState,
+  maxBodyBytes: number,
+): ErrorSpec | null {
+  const raw = state.headerRaw;
+  if (raw === null) return badRequest();
+  if (hasBareCrLf(raw, false)) return badRequest();
+  const lines = raw.slice(0, -4).split("\r\n");
+  return judgeHeadLines(lines, true, maxBodyBytes);
+}
+
+/**
+ * Locks 9 + Amendment 3: before the header block completes, complete
+ * lines are judged in wire order (syntax, target/method, count, TE/CL
+ * semantics), so a stalled client gets the locked error for the defect
+ * already visible, not the request timeout. Only complete
+ * CRLF-terminated lines are judged; a partial last line is not (bare
+ * CR/LF inside it is, except a trailing CR awaiting its LF).
+ */
+function validatePartialHead(
+  buffered: Buffer,
+  maxBodyBytes: number,
+): ErrorSpec | null {
+  const raw = buffered.toString("latin1");
+  if (hasBareCrLf(raw, true)) return badRequest();
+  const lines = raw.split("\r\n");
+  const complete = lines.slice(0, -1);
+  if (complete.length === 0) return null;
+  return judgeHeadLines(complete, false, maxBodyBytes);
 }
 
 class KianHttpServer implements HttpServer {
@@ -604,6 +674,18 @@ class KianHttpServer implements HttpServer {
       state.headerRaw = buffered
         .subarray(0, terminator + 4)
         .toString("latin1");
+      // Judge the complete head on the raw bytes before node's parser
+      // can pre-empt the Amendment 3 wire order (e.g. its invalid
+      // Content-Length rejection vs an unsupported method). Byte
+      // overflow outranks content judgment in the same chunk.
+      if (!state.headerTooLarge && !state.requestSeen && !state.responded) {
+        const headError = validateRawHead(state, this.#options.maxBodyBytes);
+        if (headError !== null) {
+          state.headerChunks = [];
+          this.#writeError(state, headError);
+          return;
+        }
+      }
     } else if (state.headerBuffered > MAX_HEADER_BYTES) {
       state.headerDone = true;
       state.headerTooLarge = true;
@@ -611,7 +693,7 @@ class KianHttpServer implements HttpServer {
       // Header block incomplete: judge complete lines now (lock 9), so
       // a broken request line or the 101st header gets its locked error
       // immediately, not the request timeout.
-      const partialError = validatePartialHead(buffered);
+      const partialError = validatePartialHead(buffered, this.#options.maxBodyBytes);
       if (partialError !== null && !state.requestSeen && !state.responded) {
         state.headerDone = true;
         state.headerChunks = [];
@@ -751,7 +833,7 @@ class KianHttpServer implements HttpServer {
       });
       return;
     }
-    const rawError = validateRawHead(state);
+    const rawError = validateRawHead(state, this.#options.maxBodyBytes);
     if (rawError !== null) {
       this.#writeError(state, rawError);
       return;
@@ -814,7 +896,10 @@ class KianHttpServer implements HttpServer {
     }
     // Strict-head violations keep their contract error even when node's
     // parser rejected the request before handing it to us.
-    const rawError = state.headerRaw !== null ? validateRawHead(state) : null;
+    const rawError =
+      state.headerRaw !== null
+        ? validateRawHead(state, this.#options.maxBodyBytes)
+        : null;
     this.#writeError(state, rawError ?? specFromClientError(err));
   }
 
@@ -834,7 +919,7 @@ class KianHttpServer implements HttpServer {
         });
         return;
       }
-      const rawError = validateRawHead(state);
+      const rawError = validateRawHead(state, this.#options.maxBodyBytes);
       if (rawError !== null) {
         this.#writeError(state, rawError);
         return;

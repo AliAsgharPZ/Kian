@@ -1240,3 +1240,267 @@ fn locks_9_10_pre_header_block_mapping_and_non_ascii_target() {
     assert_eq!(res.status, 404, "percent-encoded target unaffected");
     server.stop().expect("stop");
 }
+
+#[test]
+fn amendment_3_wire_order_precedence_semantic_stall_app_stop_exact_bodies() {
+    let mut app = quiet_app();
+    app.router_mut()
+        .get("/x", |_| Ok(Response::json(200, "{\"ok\":true}")))
+        .expect("get");
+    app.router_mut()
+        .post("/echo", |req| {
+            let cookie = req
+                .headers
+                .iter()
+                .find(|(name, _)| name == "cookie")
+                .map(|(_, value)| value.as_str())
+                .unwrap_or("<none>");
+            Ok(Response::json(
+                200,
+                format!(
+                    "{{\"body\":{:?},\"cookie\":{:?}}}",
+                    req.body.as_deref().unwrap_or("<none>"),
+                    cookie
+                ),
+            ))
+        })
+        .expect("post");
+    app.router_mut()
+        .get("/framing", |_| {
+            let mut res = Response::new(200, "hi");
+            res.headers
+                .push(("Content-Length".to_string(), "999".to_string()));
+            res.headers
+                .push(("CONNECTION".to_string(), "keep-alive".to_string()));
+            res.headers
+                .push(("Transfer-Encoding".to_string(), "chunked".to_string()));
+            res.headers.push(("x-kept".to_string(), "yes".to_string()));
+            Ok(res)
+        })
+        .expect("framing");
+    app.router_mut()
+        .get("/not-modified", |_| Ok(Response::new(304, "ignored")))
+        .expect("304");
+    let server = serve_with(app, ServerConfig::default().with_max_body_bytes(8));
+    let port = server.port();
+    let malformed =
+        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Malformed HTTP request.\"}}";
+    let too_large =
+        "{\"error\":{\"code\":\"http.headers_too_large\",\"message\":\"Request headers are too large.\"}}";
+    let invalid_cl =
+        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Invalid Content-Length.\"}}";
+    let payload =
+        "{\"error\":{\"code\":\"http.payload_too_large\",\"message\":\"Request body is too large.\"}}";
+    let check = |name: &str, raw: &[u8], status: u16, body: &str| {
+        let res = raw_request(port, raw);
+        assert_eq!(res.status, status, "{name}");
+        assert_eq!(res.body, body, "{name}");
+    };
+
+    // 1) Count vs malformed: sequential in both complete and partial
+    // heads. Malformed within the first 100 -> 400 even with 101 total;
+    // the 101st line itself malformed -> 431 before its syntax.
+    let valid = |n: usize, from: usize| -> String {
+        (0..n).map(|i| format!("X-H{}: v\r\n", from + i)).collect()
+    };
+    let malformed_early = format!(
+        "GET /x HTTP/1.1\r\nHost: a\r\n{}Bad Header: v\r\n{}",
+        valid(49, 0),
+        valid(50, 49)
+    );
+    check(
+        "malformed in first 100, complete",
+        format!("{malformed_early}\r\n").as_bytes(),
+        400,
+        malformed,
+    );
+    check(
+        "malformed in first 100, partial",
+        malformed_early.as_bytes(),
+        400,
+        malformed,
+    );
+    let malformed_101 = format!(
+        "GET /x HTTP/1.1\r\nHost: a\r\n{}Bad Header: v\r\n",
+        valid(99, 0)
+    );
+    check(
+        "101st malformed, complete",
+        format!("{malformed_101}\r\n").as_bytes(),
+        431,
+        too_large,
+    );
+    check(
+        "101st malformed, partial",
+        malformed_101.as_bytes(),
+        431,
+        too_large,
+    );
+
+    // 2) Semantic defects judged when their line completes, no blank
+    // line, no waiting for the timeout (read timeout would fail).
+    check(
+        "unknown method stall",
+        b"PATCH /x HTTP/1.1\r\n",
+        501,
+        "{\"error\":{\"code\":\"http.method_not_supported\",\"message\":\"Method PATCH is not supported.\"}}",
+    );
+    check(
+        "bad CL stall",
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n",
+        400,
+        invalid_cl,
+    );
+    check(
+        "duplicate CL stall",
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 1\r\n",
+        400,
+        invalid_cl,
+    );
+    check(
+        "CL over limit stall, exact 413 body",
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 100\r\n",
+        413,
+        payload,
+    );
+    check(
+        "chunked TE stall",
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n",
+        400,
+        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Chunked transfer-encoding is not supported.\"}}",
+    );
+
+    // 3) Method/target outrank bad CL; first defect in wire order wins.
+    check(
+        "PATCH + bad CL",
+        b"PATCH /x HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
+        501,
+        "{\"error\":{\"code\":\"http.method_not_supported\",\"message\":\"Method PATCH is not supported.\"}}",
+    );
+    check(
+        "OPTIONS * + bad CL",
+        b"OPTIONS * HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
+        400,
+        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Request target must start with \\\"/\\\".\"}}",
+    );
+    check(
+        "bad CL before malformed header",
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\nBad Header: v\r\n\r\n",
+        400,
+        invalid_cl,
+    );
+    check(
+        "malformed header before bad CL",
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nBad Header: v\r\nContent-Length: abc\r\n\r\n",
+        400,
+        malformed,
+    );
+
+    // 4) Bare LF + byte overflow in one chunk -> 431 (overflow first).
+    let mut bare_overflow = b"GET /x HTTP/1.1\nHost: a\r\nX-Pad: ".to_vec();
+    bare_overflow.extend(std::iter::repeat_n(b'a', 20_000));
+    bare_overflow.extend_from_slice(b"\r\n\r\n");
+    check(
+        "bare LF + overflow same chunk",
+        &bare_overflow,
+        431,
+        too_large,
+    );
+
+    // Smaller gaps: CL grammar edges.
+    for value in ["+3", "3.0", "-1", "", "3 3", "0x3"] {
+        check(
+            &format!("CL grammar {value:?}"),
+            format!("POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: {value}\r\n\r\n").as_bytes(),
+            400,
+            invalid_cl,
+        );
+    }
+    check(
+        "huge CL digits",
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 999999999999999999999999\r\n\r\n",
+        413,
+        payload,
+    );
+    let res = raw_request(
+        port,
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: \t 3 \t\r\n\r\nabc",
+    );
+    assert_eq!(res.status, 200, "CL OWS-trimmed valid");
+
+    // Duplicate Cookie joined ", ".
+    let res = raw_request(
+        port,
+        b"POST /echo HTTP/1.1\r\nHost: a\r\nCookie: a=1\r\nCookie: b=2\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert_eq!(res.status, 200);
+    assert!(res.body.contains("\"cookie\":\"a=1, b=2\""), "{}", res.body);
+
+    // Handler case-variant framing headers stripped; ours exactly once.
+    let res = raw_request(port, b"GET /framing HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert_eq!(res.status, 200);
+    assert_eq!(res.body, "hi");
+    let count = |name: &str| res.headers.iter().filter(|(n, _)| n == name).count();
+    assert_eq!(count("content-length"), 1);
+    assert_eq!(count("connection"), 1);
+    assert_eq!(count("transfer-encoding"), 0);
+    assert_eq!(res.header("x-kept"), Some("yes"));
+    assert_eq!(res.header("content-length"), Some("2"));
+    assert_eq!(res.header("connection"), Some("close"));
+
+    // 304: empty body, content-length 0.
+    let res = raw_request(port, b"GET /not-modified HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert_eq!(res.status, 304);
+    assert_eq!(res.body, "");
+    assert_eq!(res.header("content-length"), Some("0"));
+    server.stop().expect("stop");
+
+    // Exact 408 body (valid partial head, no earlier defect).
+    let mut slow_app = quiet_app();
+    slow_app
+        .router_mut()
+        .get("/x", |_| Ok(Response::json(200, "{\"ok\":true}")))
+        .expect("get");
+    let slow = serve_with(
+        slow_app,
+        ServerConfig::default().with_request_timeout_ms(60),
+    );
+    let res = raw_request(slow.port(), b"GET /x HTTP/1.1\r\nHost: a\r\n");
+    assert_eq!(res.status, 408);
+    assert_eq!(
+        res.body,
+        "{\"error\":{\"code\":\"http.request_timeout\",\"message\":\"Request timed out.\"}}"
+    );
+    slow.stop().expect("stop");
+
+    // 5) Concurrent App stop: all succeed, one stopping->stopped.
+    let stop_app = Arc::new(quiet_app());
+    stop_app.start().expect("start");
+    let barrier = Arc::new(std::sync::Barrier::new(3));
+    let threads: Vec<_> = (0..2)
+        .map(|_| {
+            let app = Arc::clone(&stop_app);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                app.stop()
+            })
+        })
+        .collect();
+    barrier.wait();
+    for thread in threads {
+        thread
+            .join()
+            .expect("stop thread")
+            .expect("concurrent app stop succeeds");
+    }
+    stop_app.stop().expect("stop after stopped");
+    assert_eq!(stop_app.state().as_str(), "stopped");
+    let transitions: Vec<&str> = stop_app
+        .state_history()
+        .iter()
+        .map(|state| state.as_str())
+        .filter(|state| matches!(*state, "stopping" | "stopped"))
+        .collect();
+    assert_eq!(transitions, ["stopping", "stopped"]);
+}

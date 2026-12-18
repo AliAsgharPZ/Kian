@@ -27,7 +27,8 @@ impl AppState {
 
 /// App lifecycle: created -> configured -> running -> stopping -> stopped.
 /// Illegal transitions return `app.invalid_state`; stop() is idempotent
-/// from `stopped`.
+/// from `stopping` and `stopped` (concurrent stop calls all succeed,
+/// exactly one stopping->stopped transition; Amendment 3).
 ///
 /// Lifecycle state has interior mutability: an `Arc<App>` shared with the
 /// HTTP adapter can be started/stopped and observed from another thread,
@@ -126,10 +127,16 @@ impl App {
     }
 
     pub fn stop(&self) -> Result<()> {
-        if self.state() == AppState::Stopped {
+        if matches!(self.state(), AppState::Stopping | AppState::Stopped) {
             return Ok(());
         }
         if !self.transition_from(AppState::Running, AppState::Stopping) {
+            // Lost the race to a concurrent stop: that is success, not
+            // an invalid state (the TS edition's synchronous stop is
+            // idempotent the same way).
+            if matches!(self.state(), AppState::Stopping | AppState::Stopped) {
+                return Ok(());
+            }
             return Err(self.invalid_state("stop"));
         }
         self.transition(AppState::Stopped);
