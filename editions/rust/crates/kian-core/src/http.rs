@@ -517,6 +517,7 @@ fn read_request(
         headers: join_headers(parsed.headers),
         body,
         params: Vec::new(),
+        context: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
     })
 }
 

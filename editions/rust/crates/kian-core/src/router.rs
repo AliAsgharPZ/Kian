@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::sync::{Arc, Mutex};
+
 use crate::error::{ErrorCode, KianError, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +29,8 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
     pub params: Vec<(String, String)>,
+    /// String map shared by middleware and handler for one dispatch.
+    pub context: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Request {
@@ -36,6 +41,26 @@ impl Request {
             headers: Vec::new(),
             body: None,
             params: Vec::new(),
+            context: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    pub fn context_get(&self, name: &str) -> Option<String> {
+        self.context
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    }
+
+    pub fn context_set(&self, name: impl Into<String>, value: impl Into<String>) {
+        let name = name.into();
+        if let Ok(mut map) = self.context.lock() {
+            match map.iter_mut().find(|(k, _)| *k == name) {
+                Some(slot) => slot.1 = value.into(),
+                None => map.push((name, value.into())),
+            }
         }
     }
 
@@ -74,6 +99,12 @@ impl Response {
 }
 
 pub type Handler = Box<dyn Fn(&Request) -> Result<Response> + Send + Sync>;
+
+/// Continuation passed to middleware; call it to run the rest of the chain.
+pub type Next<'a> = dyn Fn() -> Result<Response> + 'a;
+
+/// Onion middleware: call `next()` to continue, or return to short-circuit.
+pub type Middleware = Box<dyn Fn(&Request, &Next<'_>) -> Result<Response> + Send + Sync>;
 
 struct Route {
     method: Method,
@@ -124,11 +155,21 @@ fn decode_param(value: &str) -> String {
 #[derive(Default)]
 pub struct Router {
     routes: Vec<Route>,
+    middleware: Vec<Middleware>,
 }
 
 impl Router {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Register middleware; runs in registration order around matched routes.
+    pub fn use_middleware(
+        &mut self,
+        middleware: impl Fn(&Request, &Next<'_>) -> Result<Response> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.middleware.push(Box::new(middleware));
+        self
     }
 
     pub fn add(
@@ -226,7 +267,9 @@ impl Router {
         if let Some((route, params, _)) = best {
             let mut req = request.clone();
             req.params = params;
-            return (route.handler)(&req);
+            // Fresh context per dispatch, shared by middleware + handler.
+            req.context = Arc::new(Mutex::new(Vec::new()));
+            return self.run_chain(0, route, &req);
         }
 
         if !allowed.is_empty() {
@@ -249,5 +292,22 @@ impl Router {
         )
         .with_detail("method", request.method.as_str())
         .with_detail("path", request.path.clone()))
+    }
+
+    fn run_chain(&self, index: usize, route: &Route, req: &Request) -> Result<Response> {
+        if index >= self.middleware.len() {
+            return (route.handler)(req);
+        }
+        let called = Cell::new(false);
+        let next = || {
+            if called.replace(true) {
+                return Err(KianError::new(
+                    ErrorCode::HandlerError,
+                    "next() called multiple times.",
+                ));
+            }
+            self.run_chain(index + 1, route, req)
+        };
+        (self.middleware[index])(req, &next)
     }
 }

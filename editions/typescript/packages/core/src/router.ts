@@ -6,6 +6,8 @@ export interface KianRequest {
   headers?: Readonly<Record<string, string>>;
   body?: string;
   params: Readonly<Record<string, string>>;
+  /** String map shared by middleware and handler for one dispatch. */
+  context: Record<string, string>;
 }
 
 export interface KianResponse {
@@ -15,6 +17,14 @@ export interface KianResponse {
 }
 
 export type Handler = (req: KianRequest) => KianResponse | Promise<KianResponse>;
+
+export type Next = () => Promise<KianResponse>;
+
+/** Onion middleware: call `next()` to continue, or return to short-circuit. */
+export type Middleware = (
+  req: KianRequest,
+  next: Next,
+) => KianResponse | Promise<KianResponse>;
 
 export function jsonResponse(status: number, value: unknown): KianResponse {
   return {
@@ -54,6 +64,13 @@ function decodeParam(value: string): string {
 /** In-memory router: method + path pattern (`/users/:id`), no sockets. */
 export class Router {
   readonly #routes: Route[] = [];
+  readonly #middleware: Middleware[] = [];
+
+  /** Register middleware; runs in registration order around matched routes. */
+  use(middleware: Middleware): this {
+    this.#middleware.push(middleware);
+    return this;
+  }
 
   add(method: string, pattern: string, handler: Handler): this {
     const m = method.toUpperCase();
@@ -129,14 +146,32 @@ export class Router {
     allowed.sort();
 
     if (best !== null) {
-      try {
-        return await best.route.handler({
-          method,
-          path: input.path,
-          headers: input.headers ?? {},
-          body: input.body,
-          params: best.params,
+      const req: KianRequest = {
+        method,
+        path: input.path,
+        headers: input.headers ?? {},
+        body: input.body,
+        params: best.params,
+        context: {},
+      };
+      const handler = best.route.handler;
+      const run = async (index: number): Promise<KianResponse> => {
+        if (index >= this.#middleware.length) return handler(req);
+        const middleware = this.#middleware[index] as Middleware;
+        let nextCalled = false;
+        return middleware(req, async () => {
+          if (nextCalled) {
+            throw new KianError(
+              "handler.error",
+              "next() called multiple times.",
+            );
+          }
+          nextCalled = true;
+          return run(index + 1);
         });
+      };
+      try {
+        return await run(0);
       } catch (err) {
         if (err instanceof KianError) throw err;
         throw new KianError("handler.error", "Handler failed.", { cause: err });

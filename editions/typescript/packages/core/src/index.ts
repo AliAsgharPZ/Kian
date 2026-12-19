@@ -10,6 +10,8 @@ export {
   Router,
   jsonResponse,
   type Handler,
+  type Middleware,
+  type Next,
   type KianRequest,
   type KianResponse,
 } from "./router.ts";
@@ -31,3 +33,11 @@ export {
   type Infer,
   type ValidationResult,
 } from "./schema.ts";
+export {
+  extractHeaders,
+  extractJsonBody,
+  extractParams,
+  extractQuery,
+  header,
+  query,
+} from "./extract.ts";
