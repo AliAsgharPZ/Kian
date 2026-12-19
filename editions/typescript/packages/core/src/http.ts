@@ -1019,7 +1019,12 @@ class KianHttpServer implements HttpServer {
           state.timer = null;
         }
         try {
-          body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+          // ignoreBOM: a leading U+FEFF is data, never stripped, so the
+          // JSON extractor rejects it exactly like Rust (Cue, msg 368).
+          body = new TextDecoder("utf-8", {
+            fatal: true,
+            ignoreBOM: true,
+          }).decode(bytes);
         } catch {
           this.#writeError(state, badRequest("Request body is not valid UTF-8."));
           return;

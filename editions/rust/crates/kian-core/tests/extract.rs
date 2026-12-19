@@ -364,6 +364,15 @@ fn extractor_errors_on_the_wire_code_and_message_only() {
         body,
         "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Request body must be valid JSON.\"}}"
     );
+    // BOM body: preserved, rejected as invalid JSON, exactly like TS
+    // (Cue, msg 368; FireFox, msg 366).
+    let (status, body) =
+        raw(b"POST /j HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n\xEF\xBB\xBF{}");
+    assert_eq!(status, 400);
+    assert_eq!(
+        body,
+        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Request body must be valid JSON.\"}}"
+    );
     let payload = "{\"name\":1}";
     let (status, body) = raw(format!(
         "POST /j HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{payload}",

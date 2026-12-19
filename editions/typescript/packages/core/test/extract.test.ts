@@ -329,6 +329,17 @@ test("extractor errors on the wire: code+message only, details never", async () 
       await badJson.text(),
       '{"error":{"code":"http.bad_request","message":"Request body must be valid JSON."}}',
     );
+    // BOM body: preserved by the decoder, rejected as invalid JSON,
+    // exactly like Rust (Cue, msg 368; FireFox, msg 366).
+    const bomJson = await fetch(`${base}/j`, {
+      method: "POST",
+      body: new Uint8Array([0xef, 0xbb, 0xbf, 0x7b, 0x7d]),
+    });
+    assert.equal(bomJson.status, 400);
+    assert.equal(
+      await bomJson.text(),
+      '{"error":{"code":"http.bad_request","message":"Request body must be valid JSON."}}',
+    );
     const mismatch = await fetch(`${base}/j`, {
       method: "POST",
       body: '{"name":1}',
