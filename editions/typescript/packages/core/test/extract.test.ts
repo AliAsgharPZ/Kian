@@ -269,6 +269,20 @@ test("query raw non-BMP preserved in key and value; lone surrogate invalid", () 
   );
 });
 
+test("query BOM preserved in key and value, percent-encoded and raw", () => {
+  // U+FEFF is data: TextDecoder must not strip it (Cue, msg 364).
+  assert.deepEqual({ ...query(req({ path: "/x?q=%EF%BB%BFx" })) }, {
+    q: "\uFEFFx",
+  });
+  assert.deepEqual({ ...query(req({ path: "/x?%EF%BB%BFk=v" })) }, {
+    "\uFEFFk": "v",
+  });
+  assert.deepEqual({ ...query(req({ path: "/x?q=\uFEFFx&\uFEFFk=v" })) }, {
+    q: "\uFEFFx",
+    "\uFEFFk": "v",
+  });
+});
+
 test("json body: deep nesting, primitives, Content-Type not required", () => {
   // ~12k nested arrays: http.bad_request, never RangeError/500.
   for (const n of [129, 5000, 12000]) {

@@ -273,6 +273,26 @@ fn query_raw_non_bmp_preserved_in_key_and_value() {
 }
 
 #[test]
+fn query_bom_preserved_in_key_and_value_percent_encoded_and_raw() {
+    // U+FEFF is data, never stripped (Cue, msg 364).
+    assert_eq!(
+        query(&req("/x?q=%EF%BB%BFx")).unwrap(),
+        vec![("q".to_string(), "\u{FEFF}x".to_string())]
+    );
+    assert_eq!(
+        query(&req("/x?%EF%BB%BFk=v")).unwrap(),
+        vec![("\u{FEFF}k".to_string(), "v".to_string())]
+    );
+    assert_eq!(
+        query(&req("/x?q=\u{FEFF}x&\u{FEFF}k=v")).unwrap(),
+        vec![
+            ("q".to_string(), "\u{FEFF}x".to_string()),
+            ("\u{FEFF}k".to_string(), "v".to_string()),
+        ]
+    );
+}
+
+#[test]
 fn json_body_deep_nesting_primitives_and_no_content_type() {
     let mut r = req("/");
     // ~12k nested arrays: http.bad_request, never a crash/500.

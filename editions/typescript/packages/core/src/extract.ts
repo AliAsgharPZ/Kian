@@ -41,7 +41,9 @@ function percentDecodeStrict(value: string): string {
     i += ch.length;
   }
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(
+    // ignoreBOM: a leading U+FEFF (raw or %EF%BB%BF) is data, not a BOM
+    // to strip — Rust String::from_utf8 preserves it (Cue, msg 364).
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
       new Uint8Array(bytes),
     );
   } catch {
