@@ -996,7 +996,11 @@ fn send_error(stream: &mut TcpStream, err: &KianError) {
             | "Transfer-encoding is not supported."
             | "Invalid Content-Length."
             | "Request body is not valid UTF-8."
-            | "Request target must start with \"/\"." => err.message.as_str(),
+            | "Request target must start with \"/\"."
+            // Extractor errors (slice 4): code + message on the wire,
+            // details never.
+            | "Invalid query string."
+            | "Request body must be valid JSON." => err.message.as_str(),
             _ => "Malformed HTTP request.",
         },
         _ => err.message.as_str(),

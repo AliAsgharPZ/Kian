@@ -6,7 +6,8 @@ export interface KianRequest {
   headers?: Readonly<Record<string, string>>;
   body?: string;
   params: Readonly<Record<string, string>>;
-  /** String map shared by middleware and handler for one dispatch. */
+  /** String state bag shared by middleware + handler for one dispatch.
+   *  Null-prototype in dispatch, so `__proto__` is an ordinary key. */
   context: Record<string, string>;
 }
 
@@ -119,7 +120,8 @@ export class Router {
 
     for (const route of this.#routes) {
       if (route.segments.length !== pathSegments.length) continue;
-      const params: Record<string, string> = {};
+      // Null-prototype: a param named __proto__/constructor is ordinary.
+      const params: Record<string, string> = Object.create(null);
       let matched = true;
       let paramsCount = 0;
       for (let i = 0; i < route.segments.length; i++) {
@@ -152,7 +154,8 @@ export class Router {
         headers: input.headers ?? {},
         body: input.body,
         params: best.params,
-        context: {},
+        // Null-prototype state bag: __proto__ is an ordinary key.
+        context: Object.create(null),
       };
       const handler = best.route.handler;
       const run = async (index: number): Promise<KianResponse> => {

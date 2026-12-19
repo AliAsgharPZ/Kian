@@ -134,6 +134,9 @@ const BAD_REQUEST_MESSAGES: ReadonlySet<string> = new Set([
   "Invalid Content-Length.",
   "Request body is not valid UTF-8.",
   'Request target must start with "/".',
+  // Extractor errors (slice 4): code + message on the wire, details never.
+  "Invalid query string.",
+  "Request body must be valid JSON.",
 ]);
 
 /**

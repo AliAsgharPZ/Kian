@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   Router,
+  createApp,
+  serve,
   extractHeaders,
   extractJsonBody,
   extractParams,
@@ -126,21 +128,32 @@ test("middleware errors: KianError preserved, other wrapped", async () => {
 });
 
 test("query parsing: decoding, plus, duplicates, bare keys", () => {
-  assert.deepEqual(query(req({ path: "/x" })), {});
+  assert.deepEqual({ ...query(req({ path: "/x" })) }, {});
   assert.deepEqual(
-    query(req({ path: "/x?a=1&b=hello+world&c=%D8%B3%D9%84%D8%A7%D9%85&a=2&bare&&d=" })),
+    { ...query(req({ path: "/x?a=1&b=hello+world&c=%D8%B3%D9%84%D8%A7%D9%85&a=2&bare&&d=" })) },
     { a: "2", b: "hello world", c: "سلام", bare: "", d: "" },
   );
-  assert.deepEqual(query(req({ path: "/x?a=%zz&b=%FF" })), {
-    a: "%zz",
-    b: "�",
-  });
+  // Invalid percent-encoding / UTF-8 is http.bad_request (msg-354 lock).
+  for (const path of ["/x?a=%zz", "/x?a=%FF", "/x?a=%", "/x?a=%2", "/x?a=%C3%28", "/x?%zz=1"]) {
+    try {
+      query(req({ path }));
+      assert.fail(`expected throw for ${path}`);
+    } catch (err) {
+      assert.ok(err instanceof KianError);
+      assert.equal(err.code, "http.bad_request");
+      assert.equal(err.message, "Invalid query string.");
+    }
+  }
 });
 
-test("header lookup case-insensitive, first wins", () => {
+test("header lookup ASCII case-insensitive, duplicates join", () => {
   const r = req({ headers: { "X-Token": "first", "x-token": "second" } });
-  assert.equal(header(r, "x-TOKEN"), "first");
+  assert.equal(header(r, "x-TOKEN"), "first, second");
   assert.equal(header(r, "missing"), undefined);
+  // ASCII-only folding: Kelvin sign does not fold to k (parity pin).
+  const kelvin = req({ headers: { "\u212a": "kelvin" } });
+  assert.equal(header(kelvin, "k"), undefined);
+  assert.equal(header(kelvin, "\u212a"), "kelvin");
 });
 
 test("schema extractors: params/query/headers, no coercion", () => {
@@ -199,4 +212,120 @@ test("json body extractor: valid, empty, invalid, schema", () => {
     ),
     "validation.failed",
   );
+});
+
+test("prototype keys survive in query, headers, context, params", async () => {
+  const q = query(req({ path: "/x?__proto__=x&constructor=y&toString=z" }));
+  assert.equal(Object.getPrototypeOf(q), null);
+  assert.equal(q["__proto__"], "x");
+  assert.equal(q["constructor"], "y");
+  assert.equal(q["toString"], "z");
+  const extracted = extractQuery(
+    req({ path: "/x?__proto__=x" }),
+    s.object({ ["__proto__"]: s.string() }),
+  ) as Record<string, string>;
+  assert.equal(Object.hasOwn(extracted, "__proto__"), true);
+  assert.equal(extracted["__proto__"], "x");
+  const h = req({
+    headers: { Constructor: "c", ["__proto__"]: "p", "X-A": "1", "x-a": "2" },
+  });
+  const extractedHeaders = extractHeaders(
+    h,
+    s.object({
+      constructor: s.string(),
+      ["__proto__"]: s.string(),
+      "x-a": s.string(),
+    }),
+  ) as Record<string, string>;
+  assert.equal(extractedHeaders["constructor"], "c");
+  assert.equal(Object.hasOwn(extractedHeaders, "__proto__"), true);
+  assert.equal(extractedHeaders["__proto__"], "p");
+  assert.equal(extractedHeaders["x-a"], "1, 2");
+  const router = new Router();
+  router.use(async (r, next) => {
+    r.context["__proto__"] = "ctx";
+    return next();
+  });
+  router.get("/u/:__proto__", (r) =>
+    jsonResponse(200, {
+      ctx: r.context["__proto__"],
+      own: Object.hasOwn(r.context, "__proto__"),
+      param: r.params["__proto__"],
+    }),
+  );
+  const res = await router.dispatch({ method: "GET", path: "/u/val" });
+  assert.equal(res.body, '{"ctx":"ctx","own":true,"param":"val"}');
+});
+
+test("query raw non-BMP preserved in key and value; lone surrogate invalid", () => {
+  assert.deepEqual({ ...query(req({ path: "/x?😀=🎉&q=😀" })) }, {
+    "😀": "🎉",
+    q: "😀",
+  });
+  assert.deepEqual({ ...query(req({ path: "/x?q=%F0%9F%98%80" })) }, { q: "😀" });
+  assert.equal(
+    codeOf(() => query(req({ path: "/x?q=\ud800" }))),
+    "http.bad_request",
+  );
+});
+
+test("json body: deep nesting, primitives, Content-Type not required", () => {
+  // ~12k nested arrays: http.bad_request, never RangeError/500.
+  for (const n of [129, 5000, 12000]) {
+    try {
+      extractJsonBody(req({ body: "[".repeat(n) + "]".repeat(n) }));
+      assert.fail(`expected throw at depth ${n}`);
+    } catch (err) {
+      assert.ok(err instanceof KianError);
+      assert.equal(err.code, "http.bad_request");
+      assert.equal(err.details.reason, "invalid");
+    }
+  }
+  assert.ok(Array.isArray(extractJsonBody(req({ body: "[".repeat(128) + "]".repeat(128) }))));
+  // Primitive JSON accepted; no Content-Type needed (Cue, msg 355).
+  assert.equal(extractJsonBody(req({ body: "42" })), 42);
+  assert.equal(extractJsonBody(req({ body: '"x"' })), "x");
+  assert.equal(extractJsonBody(req({ body: "true" })), true);
+  assert.equal(extractJsonBody(req({ body: "null" })), null);
+  assert.deepEqual(
+    extractJsonBody(req({ body: '{"a":1}', headers: { "content-type": "text/plain" } })),
+    { a: 1 },
+  );
+});
+
+test("extractor errors on the wire: code+message only, details never", async () => {
+  const app = createApp({ name: "extract-wire" }, { logSink: () => {} });
+  app.router.get("/q", (r) => jsonResponse(200, extractQuery(r, s.object({}))));
+  app.router.post("/j", (r) =>
+    jsonResponse(200, extractJsonBody(r, s.object({ name: s.string() })) as object),
+  );
+  app.start();
+  const server = await serve(app, {});
+  try {
+    const base = `http://127.0.0.1:${server.port}`;
+    const badQuery = await fetch(`${base}/q?a=%zz`);
+    assert.equal(badQuery.status, 400);
+    assert.equal(
+      await badQuery.text(),
+      '{"error":{"code":"http.bad_request","message":"Invalid query string."}}',
+    );
+    const badJson = await fetch(`${base}/j`, { method: "POST", body: "{" });
+    assert.equal(badJson.status, 400);
+    assert.equal(
+      await badJson.text(),
+      '{"error":{"code":"http.bad_request","message":"Request body must be valid JSON."}}',
+    );
+    const mismatch = await fetch(`${base}/j`, {
+      method: "POST",
+      body: '{"name":1}',
+    });
+    assert.equal(mismatch.status, 422);
+    const mismatchBody = await mismatch.text();
+    assert.ok(mismatchBody.includes('"code":"validation.failed"'));
+    assert.ok(!mismatchBody.includes("details"));
+    assert.ok(!mismatchBody.includes("reason"));
+  } finally {
+    await server.stop();
+    app.stop();
+  }
 });

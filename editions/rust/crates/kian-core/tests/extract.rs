@@ -2,8 +2,11 @@ use std::sync::{Arc, Mutex};
 
 use kian_core::{
     extract_headers, extract_json_body, extract_json_body_with, extract_params, extract_query,
-    header, query, ErrorCode, KianError, Method, Request, Response, Router, Schema, Value,
+    header, query, App, AppConfig, ErrorCode, HttpServer, KianError, LogLevel, Logger, MemorySink,
+    Method, Request, Response, Router, Schema, ServerConfig, Value,
 };
+use std::io::{Read, Write};
+use std::net::TcpStream;
 
 fn req(path: &str) -> Request {
     Request::new(Method::Get, path)
@@ -80,10 +83,11 @@ fn next_twice_is_handler_error_and_kian_error_preserved() {
 
 #[test]
 fn query_parsing_decoding_plus_duplicates_bare() {
-    assert!(query(&req("/x")).is_empty());
+    assert!(query(&req("/x")).unwrap().is_empty());
     let got = query(&req(
         "/x?a=1&b=hello+world&c=%D8%B3%D9%84%D8%A7%D9%85&a=2&bare&&d=",
-    ));
+    ))
+    .unwrap();
     assert_eq!(
         got,
         vec![
@@ -94,20 +98,34 @@ fn query_parsing_decoding_plus_duplicates_bare() {
             ("d".to_string(), "".to_string()),
         ]
     );
-    let got = query(&req("/x?a=%zz&b=%FF"));
-    assert_eq!(got[0].1, "%zz");
-    assert_eq!(got[1].1, "�");
+    // Invalid percent-encoding / UTF-8 is http.bad_request (msg-354 lock).
+    for path in [
+        "/x?a=%zz",
+        "/x?a=%FF",
+        "/x?a=%",
+        "/x?a=%2",
+        "/x?a=%C3%28",
+        "/x?%zz=1",
+    ] {
+        let err = query(&req(path)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::HttpBadRequest, "{path}");
+        assert_eq!(err.message, "Invalid query string.", "{path}");
+    }
 }
 
 #[test]
-fn header_lookup_case_insensitive_first_wins() {
+fn header_lookup_ascii_case_insensitive_duplicates_join() {
     let mut r = req("/");
     r.headers = vec![
         ("X-Token".into(), "first".into()),
         ("x-token".into(), "second".into()),
     ];
-    assert_eq!(header(&r, "x-TOKEN"), Some("first"));
+    assert_eq!(header(&r, "x-TOKEN").as_deref(), Some("first, second"));
     assert_eq!(header(&r, "missing"), None);
+    // ASCII-only folding: Kelvin sign does not fold to k (parity pin).
+    r.headers = vec![("\u{212a}".into(), "kelvin".into())];
+    assert_eq!(header(&r, "k"), None);
+    assert_eq!(header(&r, "\u{212a}").as_deref(), Some("kelvin"));
 }
 
 #[test]
@@ -179,4 +197,162 @@ fn json_body_valid_empty_invalid_schema() {
             ("b".into(), Value::String("😀".into())),
         ])
     );
+}
+
+#[test]
+fn prototype_keys_survive_in_query_headers_context_params() {
+    let got = query(&req("/x?__proto__=x&constructor=y&toString=z")).unwrap();
+    assert_eq!(
+        got,
+        vec![
+            ("__proto__".to_string(), "x".to_string()),
+            ("constructor".to_string(), "y".to_string()),
+            ("toString".to_string(), "z".to_string()),
+        ]
+    );
+    let schema = Schema::object(vec![("__proto__", Schema::string())]).unwrap();
+    assert_eq!(
+        extract_query(&req("/x?__proto__=x"), &schema).unwrap(),
+        Value::Object(vec![("__proto__".into(), Value::String("x".into()))])
+    );
+    let mut r = req("/");
+    r.headers = vec![
+        ("Constructor".into(), "c".into()),
+        ("__proto__".into(), "p".into()),
+        ("X-A".into(), "1".into()),
+        ("x-a".into(), "2".into()),
+    ];
+    let schema = Schema::object(vec![
+        ("constructor", Schema::string()),
+        ("__proto__", Schema::string()),
+        ("x-a", Schema::string()),
+    ])
+    .unwrap();
+    assert_eq!(
+        extract_headers(&r, &schema).unwrap(),
+        Value::Object(vec![
+            ("constructor".into(), Value::String("c".into())),
+            ("__proto__".into(), Value::String("p".into())),
+            ("x-a".into(), Value::String("1, 2".into())),
+        ])
+    );
+    let mut router = Router::new();
+    router.use_middleware(|r, next| {
+        r.context_set("__proto__", "ctx");
+        next()
+    });
+    router
+        .get("/u/:__proto__", |r| {
+            Ok(Response::json(
+                200,
+                format!(
+                    "{{\"ctx\":\"{}\",\"param\":\"{}\"}}",
+                    r.context_get("__proto__").unwrap(),
+                    r.params.iter().find(|(k, _)| k == "__proto__").unwrap().1
+                ),
+            ))
+        })
+        .unwrap();
+    let res = router.dispatch(req("/u/val")).unwrap();
+    assert_eq!(res.body, "{\"ctx\":\"ctx\",\"param\":\"val\"}");
+}
+
+#[test]
+fn query_raw_non_bmp_preserved_in_key_and_value() {
+    assert_eq!(
+        query(&req("/x?😀=🎉&q=😀")).unwrap(),
+        vec![
+            ("😀".to_string(), "🎉".to_string()),
+            ("q".to_string(), "😀".to_string()),
+        ]
+    );
+    assert_eq!(
+        query(&req("/x?q=%F0%9F%98%80")).unwrap(),
+        vec![("q".to_string(), "😀".to_string())]
+    );
+}
+
+#[test]
+fn json_body_deep_nesting_primitives_and_no_content_type() {
+    let mut r = req("/");
+    // ~12k nested arrays: http.bad_request, never a crash/500.
+    for n in [129usize, 5000, 12000] {
+        r.body = Some("[".repeat(n) + &"]".repeat(n));
+        let err = extract_json_body(&r).unwrap_err();
+        assert_eq!(err.code, ErrorCode::HttpBadRequest, "depth {n}");
+        assert_eq!(err.detail("reason"), Some("invalid"), "depth {n}");
+    }
+    r.body = Some("[".repeat(128) + &"]".repeat(128));
+    assert!(extract_json_body(&r).is_ok());
+    // Primitive JSON accepted; no Content-Type needed (Cue, msg 355).
+    for (body, want) in [
+        ("42", Value::Number(42.0)),
+        ("\"x\"", Value::String("x".into())),
+        ("true", Value::Bool(true)),
+        ("null", Value::Null),
+    ] {
+        r.body = Some(body.into());
+        assert_eq!(extract_json_body(&r).unwrap(), want, "{body}");
+    }
+    r.headers = vec![("content-type".into(), "text/plain".into())];
+    r.body = Some("{\"a\":1}".into());
+    assert!(extract_json_body(&r).is_ok());
+}
+
+#[test]
+fn extractor_errors_on_the_wire_code_and_message_only() {
+    let mut app = App::with_logger(
+        AppConfig::new("extract-wire"),
+        Logger::with_sink(LogLevel::Error, Box::new(MemorySink::new())),
+    )
+    .unwrap();
+    let empty = Schema::object(vec![]).unwrap();
+    app.router_mut()
+        .get("/q", move |r| {
+            extract_query(r, &empty)?;
+            Ok(Response::json(200, "{}"))
+        })
+        .unwrap();
+    let name = Schema::object(vec![("name", Schema::string())]).unwrap();
+    app.router_mut()
+        .post("/j", move |r| {
+            extract_json_body_with(r, &name)?;
+            Ok(Response::json(200, "{}"))
+        })
+        .unwrap();
+    app.start().unwrap();
+    let server = HttpServer::bind(Arc::new(app), ServerConfig::default()).unwrap();
+    let raw = |bytes: &[u8]| -> (u16, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        stream.write_all(bytes).unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).unwrap();
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        let status: u16 = text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap();
+        let body = text.split_once("\r\n\r\n").unwrap().1.to_string();
+        (status, body)
+    };
+    let (status, body) = raw(b"GET /q?a=%zz HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert_eq!(status, 400);
+    assert_eq!(
+        body,
+        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Invalid query string.\"}}"
+    );
+    let (status, body) = raw(b"POST /j HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n{");
+    assert_eq!(status, 400);
+    assert_eq!(
+        body,
+        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Request body must be valid JSON.\"}}"
+    );
+    let payload = "{\"name\":1}";
+    let (status, body) = raw(format!(
+        "POST /j HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{payload}",
+        payload.len()
+    )
+    .as_bytes());
+    assert_eq!(status, 422);
+    assert!(body.contains("\"code\":\"validation.failed\""), "{body}");
+    assert!(!body.contains("details"), "{body}");
+    assert!(!body.contains("reason"), "{body}");
+    server.stop().unwrap();
 }

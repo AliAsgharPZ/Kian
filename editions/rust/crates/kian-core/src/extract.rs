@@ -6,34 +6,47 @@ use crate::error::{ErrorCode, KianError, Result};
 use crate::router::Request;
 use crate::schema::{parse, Schema, Value};
 
-fn percent_decode_lossy(value: &str) -> String {
-    // Byte-wise percent-decoding, UTF-8 lossy replacement; malformed `%`
-    // stays literal. Same algorithm as the TypeScript edition.
+fn bad_query() -> KianError {
+    KianError::new(ErrorCode::HttpBadRequest, "Invalid query string.")
+        .with_remediation("Percent-encode the query as UTF-8.")
+        .with_detail("reason", "invalid_query")
+}
+
+fn percent_decode_strict(value: &str) -> Result<String> {
+    // Strict percent-decoding (msg-354 lock): every `%` must be followed
+    // by two hex digits and the decoded bytes must be valid UTF-8,
+    // otherwise http.bad_request. Raw non-ASCII bytes pass through, so
+    // raw non-BMP text is preserved exactly as in the TS edition.
     let bytes = value.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-            if hex.len() == 2 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+        if bytes[i] == b'%' {
+            let hex = bytes
+                .get(i + 1..i + 3)
+                .and_then(|h| std::str::from_utf8(h).ok())
+                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+            match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                Some(byte) => {
                     out.push(byte);
                     i += 3;
                     continue;
                 }
+                None => return Err(bad_query()),
             }
         }
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).map_err(|_| bad_query())
 }
 
 /// Query map: `+` is space, duplicate keys last-wins, bare key → "".
-pub fn query(req: &Request) -> Vec<(String, String)> {
+/// Invalid percent-encoding or UTF-8 is `http.bad_request`.
+pub fn query(req: &Request) -> Result<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = Vec::new();
     let Some(q_index) = req.path.find('?') else {
-        return out;
+        return Ok(out);
     };
     for segment in req.path[q_index + 1..].split('&') {
         if segment.is_empty() {
@@ -43,22 +56,29 @@ pub fn query(req: &Request) -> Vec<(String, String)> {
             Some((k, v)) => (k, v),
             None => (segment, ""),
         };
-        let key = percent_decode_lossy(&raw_key.replace('+', " "));
-        let value = percent_decode_lossy(&raw_value.replace('+', " "));
+        let key = percent_decode_strict(&raw_key.replace('+', " "))?;
+        let value = percent_decode_strict(&raw_value.replace('+', " "))?;
         match out.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = value,
             None => out.push((key, value)),
         }
     }
-    out
+    Ok(out)
 }
 
-/// Case-insensitive header lookup; first match wins.
-pub fn header<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
-    req.headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.as_str())
+/// Header lookup: ASCII case-insensitive; duplicate values join with
+/// ", " (msg-354 lock, same as the HTTP adapter). Absent → None.
+pub fn header(req: &Request, name: &str) -> Option<String> {
+    let mut joined: Option<String> = None;
+    for (key, value) in &req.headers {
+        if key.eq_ignore_ascii_case(name) {
+            joined = Some(match joined {
+                None => value.clone(),
+                Some(prev) => format!("{prev}, {value}"),
+            });
+        }
+    }
+    joined
 }
 
 fn string_map_value(pairs: Vec<(String, String)>) -> Value {
@@ -75,16 +95,20 @@ pub fn extract_params(req: &Request, schema: &Schema) -> Result<Value> {
 }
 
 pub fn extract_query(req: &Request, schema: &Schema) -> Result<Value> {
-    parse(schema, &string_map_value(query(req)))
+    parse(schema, &string_map_value(query(req)?))
 }
 
-/// Header names are lowercased before validation; first occurrence wins.
+/// Header names ASCII-lowercased before validation; duplicates join ", ".
 pub fn extract_headers(req: &Request, schema: &Schema) -> Result<Value> {
     let mut map: Vec<(String, String)> = Vec::new();
     for (key, value) in &req.headers {
-        let lower = key.to_lowercase();
-        if !map.iter().any(|(k, _)| *k == lower) {
-            map.push((lower, value.clone()));
+        let lower = key.to_ascii_lowercase();
+        match map.iter_mut().find(|(k, _)| *k == lower) {
+            Some(slot) => {
+                slot.1.push_str(", ");
+                slot.1.push_str(value);
+            }
+            None => map.push((lower, value.clone())),
         }
     }
     parse(schema, &string_map_value(map))
@@ -99,7 +123,8 @@ fn bad_body(reason: &str) -> KianError {
     .with_detail("reason", reason)
 }
 
-/// Parse the JSON body without a schema.
+/// Parse the JSON body without a schema. Content-Type is not required
+/// and primitive JSON values are accepted (Cue, msg 355).
 pub fn extract_json_body(req: &Request) -> Result<Value> {
     let body = match &req.body {
         Some(body)

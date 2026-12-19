@@ -7,29 +7,55 @@ import { parse, type Schema } from "./schema.ts";
  * Observable behavior is identical in both editions; see the slice contract.
  */
 
-function percentDecodeLossy(value: string): string {
-  // Byte-wise percent-decoding, UTF-8 lossy replacement; malformed `%`
-  // stays literal. Same algorithm as the Rust edition.
-  const bytes: number[] = [];
-  const encoder = new TextEncoder();
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i] as string;
-    if (ch === "%" && i + 2 < value.length) {
-      const hex = value.slice(i + 1, i + 3);
-      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
-        bytes.push(parseInt(hex, 16));
-        i += 2;
-        continue;
-      }
-    }
-    for (const b of encoder.encode(ch)) bytes.push(b);
-  }
-  return new TextDecoder("utf-8").decode(new Uint8Array(bytes));
+/** ASCII-only lowercase: header names fold A-Z only (lock, slice-4 packet 2). */
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
 }
 
-/** Query map: `+` is space, duplicate keys last-wins, bare key → "". */
+function badQuery(): KianError {
+  return new KianError("http.bad_request", "Invalid query string.", {
+    remediation: "Percent-encode the query as UTF-8.",
+    details: { reason: "invalid_query" },
+  });
+}
+
+function percentDecodeStrict(value: string): string {
+  // Strict percent-decoding (msg-354 lock): every `%` must be followed by
+  // two hex digits and the decoded bytes must be valid UTF-8, otherwise
+  // http.bad_request. Raw non-ASCII is preserved by code point (never
+  // split into UTF-16 units); a raw lone surrogate is invalid.
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+  for (let i = 0; i < value.length; ) {
+    const code = value.codePointAt(i) as number;
+    const ch = String.fromCodePoint(code);
+    if (ch === "%") {
+      const hex = value.slice(i + 1, i + 3);
+      if (!/^[0-9a-fA-F]{2}$/.test(hex)) throw badQuery();
+      bytes.push(parseInt(hex, 16));
+      i += 3;
+      continue;
+    }
+    if (code >= 0xd800 && code <= 0xdfff) throw badQuery();
+    for (const b of encoder.encode(ch)) bytes.push(b);
+    i += ch.length;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      new Uint8Array(bytes),
+    );
+  } catch {
+    throw badQuery();
+  }
+}
+
+/**
+ * Query map: `+` is space, duplicate keys last-wins, bare key → "".
+ * Null-prototype map, so `__proto__`/`constructor` are ordinary keys.
+ * Invalid percent-encoding or UTF-8 throws `http.bad_request`.
+ */
 export function query(req: KianRequest): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   const qIndex = req.path.indexOf("?");
   if (qIndex === -1) return out;
   for (const segment of req.path.slice(qIndex + 1).split("&")) {
@@ -37,35 +63,45 @@ export function query(req: KianRequest): Record<string, string> {
     const eq = segment.indexOf("=");
     const rawKey = eq === -1 ? segment : segment.slice(0, eq);
     const rawValue = eq === -1 ? "" : segment.slice(eq + 1);
-    const key = percentDecodeLossy(rawKey.replaceAll("+", " "));
-    out[key] = percentDecodeLossy(rawValue.replaceAll("+", " "));
+    const key = percentDecodeStrict(rawKey.replaceAll("+", " "));
+    out[key] = percentDecodeStrict(rawValue.replaceAll("+", " "));
   }
   return out;
 }
 
-/** Case-insensitive header lookup; first match wins. */
+/**
+ * Header lookup: ASCII case-insensitive; duplicate values join with ", "
+ * (msg-354 lock, same as the HTTP adapter). Absent → undefined.
+ */
 export function header(req: KianRequest, name: string): string | undefined {
-  const wanted = name.toLowerCase();
+  const wanted = asciiLower(name);
+  let joined: string | undefined;
   for (const [key, value] of Object.entries(req.headers ?? {})) {
-    if (key.toLowerCase() === wanted) return value;
+    if (asciiLower(key) === wanted) {
+      joined = joined === undefined ? value : `${joined}, ${value}`;
+    }
   }
-  return undefined;
+  return joined;
 }
 
 export function extractParams<T>(req: KianRequest, schema: Schema<T>): T {
-  return parse(schema, { ...req.params });
+  return parse(schema, Object.assign(Object.create(null), req.params));
 }
 
 export function extractQuery<T>(req: KianRequest, schema: Schema<T>): T {
   return parse(schema, query(req));
 }
 
-/** Header names are lowercased before validation; first occurrence wins. */
+/**
+ * Header names ASCII-lowercased before validation; duplicates join ", ".
+ * Null-prototype map, so `constructor`/`__proto__` headers survive.
+ */
 export function extractHeaders<T>(req: KianRequest, schema: Schema<T>): T {
-  const map: Record<string, string> = {};
+  const map: Record<string, string> = Object.create(null);
   for (const [key, value] of Object.entries(req.headers ?? {})) {
-    const lower = key.toLowerCase();
-    if (!(lower in map)) map[lower] = value;
+    const lower = asciiLower(key);
+    map[lower] =
+      map[lower] === undefined ? value : `${map[lower]}, ${value}`;
   }
   return parse(schema, map);
 }
@@ -77,39 +113,43 @@ function badBody(reason: "empty" | "invalid"): KianError {
   });
 }
 
-function hasLoneSurrogate(value: unknown): boolean {
-  if (typeof value === "string") {
-    for (let i = 0; i < value.length; i++) {
-      const unit = value.charCodeAt(i);
-      if (unit >= 0xd800 && unit <= 0xdbff) {
-        const next = value.charCodeAt(i + 1);
-        if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
-        i++;
-      } else if (unit >= 0xdc00 && unit <= 0xdfff) {
-        return true;
-      }
+function stringHasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i++;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return true;
     }
-    return false;
-  }
-  if (Array.isArray(value)) return value.some(hasLoneSurrogate);
-  if (value !== null && typeof value === "object") {
-    return Object.entries(value).some(
-      ([k, v]) => hasLoneSurrogate(k) || hasLoneSurrogate(v),
-    );
   }
   return false;
 }
 
-function depthOf(value: unknown): number {
-  if (Array.isArray(value)) {
-    return 1 + value.reduce((m, v) => Math.max(m, depthOf(v)), 0);
+/**
+ * Iterative depth + lone-surrogate scan (explicit stack, early exit past
+ * depth 128): arbitrarily deep input is `http.bad_request`, never a
+ * RangeError. Depth: scalar 0, `[]` 1, `[[]]` 2 — same as Rust.
+ */
+function jsonValueInvalid(root: unknown): boolean {
+  const stack: Array<[unknown, number]> = [[root, 0]];
+  while (stack.length > 0) {
+    const [value, depth] = stack.pop() as [unknown, number];
+    if (typeof value === "string") {
+      if (stringHasLoneSurrogate(value)) return true;
+    } else if (Array.isArray(value)) {
+      if (depth + 1 > 128) return true;
+      for (const item of value) stack.push([item, depth + 1]);
+    } else if (value !== null && typeof value === "object") {
+      if (depth + 1 > 128) return true;
+      for (const [k, v] of Object.entries(value)) {
+        if (stringHasLoneSurrogate(k)) return true;
+        stack.push([v, depth + 1]);
+      }
+    }
   }
-  if (value !== null && typeof value === "object") {
-    return (
-      1 + Object.values(value).reduce((m, v) => Math.max(m, depthOf(v)), 0)
-    );
-  }
-  return 0;
+  return false;
 }
 
 /** Parse the JSON body; optionally validate it against a schema. */
@@ -128,7 +168,8 @@ export function extractJsonBody<T>(
     throw badBody("invalid");
   }
   // Parity with the Rust edition's strict parser: lone surrogates and
-  // nesting deeper than 128 are invalid JSON for Kian.
-  if (hasLoneSurrogate(value) || depthOf(value) > 128) throw badBody("invalid");
+  // nesting deeper than 128 are invalid JSON for Kian. Content-Type is
+  // not required and primitive JSON values are accepted (Cue, msg 355).
+  if (jsonValueInvalid(value)) throw badBody("invalid");
   return schema === undefined ? value : parse(schema, value);
 }

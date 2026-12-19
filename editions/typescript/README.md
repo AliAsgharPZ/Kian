@@ -17,14 +17,21 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 ## Status
 
 **Slice 4 — extractors + middleware (2026-12-19).** `router.use(mw)` onion
-middleware (registration order in, reverse out; short-circuit; `next()` twice
-is `handler.error`; runs only on matched routes) with a per-dispatch string
-`req.context`. Extractors: `query()` (`+` is space, duplicates last-wins, bare
-key is `""`, byte-wise percent-decoding with UTF-8 lossy replacement),
-`header()` (case-insensitive, first wins), `extractParams/extractQuery/
-extractHeaders(req, schema)` (no coercion), `extractJsonBody(req, schema?)`
-(empty/invalid JSON is `http.bad_request` with `details.reason`; lone
-surrogates and nesting deeper than 128 rejected). 69 tests total.
+middleware (first registered is outermost; short-circuit; `next()` twice
+is `handler.error`; runs only on matched routes) with a per-dispatch
+null-prototype string state bag `req.context` (`__proto__` is an ordinary
+key). Extractors are manual functions the handler/middleware calls
+(`query()` — `+` is space, duplicates last-wins, bare key is `""`, strict
+percent-decoding: invalid percent/UTF-8 is `http.bad_request`, raw
+non-BMP preserved, null-prototype map; `header()` — ASCII case-insensitive,
+duplicates join `", "`; `extractParams/extractQuery/extractHeaders(req,
+schema)` — no coercion; `extractJsonBody(req, schema?)` — Content-Type not
+required, primitive JSON accepted, empty/invalid JSON is
+`http.bad_request` with `details.reason`, lone surrogates and nesting
+deeper than 128 rejected iteratively). Extractor errors put code + message
+on the wire, never `details`. Idiomatic difference: integer-like keys
+order first in TS objects (query/JSON); Rust keeps insertion order.
+73 tests total.
 
 **Slice 3 — HTTP server adapter (2026-12-18).** `serve(app, { host, port, maxBodyBytes,
 requestTimeoutMs })` on `node:http` (zero runtime dependencies): HTTP/1.1, one request

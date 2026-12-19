@@ -17,15 +17,20 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 ## Status
 
 **Slice 4 — extractors + middleware (2026-12-19).** `router.use_middleware(mw)`
-onion middleware (registration order in, reverse out; short-circuit; `next()`
+onion middleware (first registered is outermost; short-circuit; `next()`
 twice is `handler.error`; runs only on matched routes) with a per-dispatch
-string context (`req.context_get/set`). Extractors: `query()` (`+` is space,
-duplicates last-wins, bare key is `""`, byte-wise percent-decoding with UTF-8
-lossy replacement), `header()` (case-insensitive, first wins),
-`extract_params/extract_query/extract_headers(req, schema)` (no coercion),
-`extract_json_body[_with]` (hand-written strict JSON parser, zero crates;
-empty/invalid JSON is `http.bad_request` with `reason` detail; lone
-surrogates and nesting deeper than 128 rejected). 65 tests total.
+string state bag (`req.context_get/set`). Extractors are manual functions
+the handler/middleware calls (`query()` — `+` is space, duplicates
+last-wins, bare key is `""`, strict percent-decoding: invalid
+percent/UTF-8 is `http.bad_request`, raw non-BMP preserved; `header()` —
+ASCII case-insensitive, duplicates join `", "`; `extract_params/
+extract_query/extract_headers(req, schema)` — no coercion;
+`extract_json_body[_with]` — hand-written strict JSON parser, zero crates,
+Content-Type not required, primitive JSON accepted, empty/invalid JSON is
+`http.bad_request` with `reason` detail, lone surrogates and nesting
+deeper than 128 rejected). Extractor errors put code + message on the
+wire, never details. Idiomatic difference: integer-like keys keep
+insertion order here; TS objects order them first. 69 tests total.
 
 **Slice 3 — HTTP server adapter (2026-12-18).** `HttpServer::bind(Arc<App>, ServerConfig)`
 (`host` default `127.0.0.1`, `port` default `0` = OS-assigned, `max_body_bytes` default
