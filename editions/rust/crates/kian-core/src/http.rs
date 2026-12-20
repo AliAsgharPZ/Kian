@@ -7,6 +7,7 @@
 
 use crate::app::{App, AppState};
 use crate::error::{ErrorCode, KianError, Result};
+use crate::problem::{problem_response, reason_phrase, resolve_request_id, scan_request_id};
 use crate::router::{Method, Request, Response};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -381,14 +382,19 @@ fn handle_connection(
     accepted_at: Instant,
 ) {
     let deadline = accepted_at + request_timeout;
-    let request = match read_request(&mut stream, max_body_bytes, deadline) {
+    // First complete x-request-id line received (even before a parse
+    // error or timeout) propagates; otherwise generated (slice 5).
+    let mut request_id: Option<String> = None;
+    let request = match read_request(&mut stream, max_body_bytes, deadline, &mut request_id) {
         Ok(request) => request,
         Err(Flow::Respond(err)) => {
-            send_error(&mut stream, &err);
+            let id = resolve_request_id(request_id.as_deref());
+            send_error(&mut stream, &err, &id);
             return;
         }
         Err(Flow::Silent) => return,
     };
+    let request_id = request.request_id.clone();
     // Handler execution is not bounded by the request timeout. A panicking
     // handler becomes a 500, exactly like a thrown non-Kian error in the
     // TypeScript edition.
@@ -396,13 +402,13 @@ fn handle_connection(
     match outcome {
         Ok(Ok(response)) => {
             if valid_handler_response(&response) {
-                send_response(&mut stream, &response);
+                send_response(&mut stream, &response, &request_id);
             } else {
-                send_error(&mut stream, &handler_failed());
+                send_error(&mut stream, &handler_failed(), &request_id);
             }
         }
-        Ok(Err(err)) => send_error(&mut stream, &err),
-        Err(_) => send_error(&mut stream, &handler_failed()),
+        Ok(Err(err)) => send_error(&mut stream, &err, &request_id),
+        Err(_) => send_error(&mut stream, &handler_failed(), &request_id),
     }
 }
 
@@ -416,8 +422,9 @@ fn read_request(
     stream: &mut TcpStream,
     max_body_bytes: usize,
     deadline: Instant,
+    request_id: &mut Option<String>,
 ) -> std::result::Result<Request, Flow> {
-    let (header_block, mut body) = read_header_block(stream, deadline, max_body_bytes)?;
+    let (header_block, mut body) = read_header_block(stream, deadline, max_body_bytes, request_id)?;
     let parsed = parse_header_block(&header_block, max_body_bytes)?;
 
     // Origin-form target only: absolute-form and `OPTIONS *` are 400,
@@ -511,12 +518,15 @@ fn read_request(
         }
     };
 
+    let resolved_id = resolve_request_id(request_id.as_deref());
+    *request_id = Some(resolved_id.clone());
     Ok(Request {
         method,
         path: parsed.target,
         headers: join_headers(parsed.headers),
         body,
         params: Vec::new(),
+        request_id: resolved_id,
         context: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
     })
 }
@@ -527,6 +537,7 @@ fn read_header_block(
     stream: &mut TcpStream,
     deadline: Instant,
     max_body_bytes: usize,
+    request_id: &mut Option<String>,
 ) -> std::result::Result<(Vec<u8>, Vec<u8>), Flow> {
     let mut buffer: Vec<u8> = Vec::new();
     // One read must be able to see past the 16384 cap, so byte overflow
@@ -534,6 +545,15 @@ fn read_header_block(
     // matching the TypeScript edition's socket data chunks.
     let mut chunk = vec![0u8; 65536];
     loop {
+        // Capture the first complete x-request-id line as soon as it is
+        // received, before any judgment that could error (slice 5).
+        if request_id.is_none() {
+            // Only the first MAX_HEADER_BYTES count, exactly like TS.
+            let scan_len = buffer.len().min(MAX_HEADER_BYTES);
+            if let Some(supplied) = scan_request_id(&buffer[..scan_len]) {
+                *request_id = Some(resolve_request_id(Some(&supplied)));
+            }
+        }
         // Amendment 3 order within one chunk: byte overflow (431)
         // before any content judgment, bare CR/LF (400) next, then
         // wire-order line judgment. Body bytes already read past the
@@ -883,137 +903,25 @@ fn valid_handler_response(response: &Response) -> bool {
         })
 }
 
-fn status_for(code: ErrorCode) -> u16 {
-    match code {
-        ErrorCode::RouteNotFound => 404,
-        ErrorCode::RouteMethodNotAllowed => 405,
-        ErrorCode::ValidationFailed => 422,
-        ErrorCode::AppInvalidState => 503,
-        ErrorCode::HttpBadRequest => 400,
-        ErrorCode::HttpMethodNotSupported => 501,
-        ErrorCode::HttpPayloadTooLarge => 413,
-        ErrorCode::HttpHeadersTooLarge => 431,
-        ErrorCode::HttpRequestTimeout => 408,
-        // handler.error, config.invalid, schema.invalid, route.duplicate,
-        // http.bind_failed and anything unknown.
-        _ => 500,
-    }
-}
-
-/// Standard reason-phrase table (identical in both editions);
-/// a status outside the table reads "Unknown".
-fn reason_phrase(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        201 => "Created",
-        202 => "Accepted",
-        203 => "Non-Authoritative Information",
-        204 => "No Content",
-        205 => "Reset Content",
-        206 => "Partial Content",
-        207 => "Multi-Status",
-        208 => "Already Reported",
-        226 => "IM Used",
-        300 => "Multiple Choices",
-        301 => "Moved Permanently",
-        302 => "Found",
-        303 => "See Other",
-        304 => "Not Modified",
-        305 => "Use Proxy",
-        307 => "Temporary Redirect",
-        308 => "Permanent Redirect",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        402 => "Payment Required",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        406 => "Not Acceptable",
-        407 => "Proxy Authentication Required",
-        408 => "Request Timeout",
-        409 => "Conflict",
-        410 => "Gone",
-        411 => "Length Required",
-        412 => "Precondition Failed",
-        413 => "Payload Too Large",
-        414 => "URI Too Long",
-        415 => "Unsupported Media Type",
-        416 => "Range Not Satisfiable",
-        417 => "Expectation Failed",
-        418 => "I'm a Teapot",
-        421 => "Misdirected Request",
-        422 => "Unprocessable Entity",
-        423 => "Locked",
-        424 => "Failed Dependency",
-        425 => "Too Early",
-        426 => "Upgrade Required",
-        428 => "Precondition Required",
-        429 => "Too Many Requests",
-        431 => "Request Header Fields Too Large",
-        451 => "Unavailable For Legal Reasons",
-        500 => "Internal Server Error",
-        501 => "Not Implemented",
-        502 => "Bad Gateway",
-        503 => "Service Unavailable",
-        504 => "Gateway Timeout",
-        505 => "HTTP Version Not Supported",
-        506 => "Variant Also Negotiates",
-        507 => "Insufficient Storage",
-        508 => "Loop Detected",
-        509 => "Bandwidth Limit Exceeded",
-        510 => "Not Extended",
-        511 => "Network Authentication Required",
-        _ => "Unknown",
-    }
-}
-
-fn send_error(stream: &mut TcpStream, err: &KianError) {
-    let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
-    if err.code == ErrorCode::RouteMethodNotAllowed {
-        if let Some(allowed) = err.detail("allowedMethods") {
-            let joined = allowed
-                .split(',')
-                .map(str::trim)
-                .filter(|method| !method.is_empty())
-                .collect::<Vec<_>>()
-                .join(", ");
-            if !joined.is_empty() {
-                headers.push(("allow".to_string(), joined));
-            }
-        }
-    }
-    // Wire messages are normative: handler.error never leaks its cause,
-    // and http.* messages are the exact contract strings. `details`
-    // never goes on the wire. Other codes keep their own message.
-    let message: &str = match err.code {
-        ErrorCode::HandlerError => "Handler failed.",
-        ErrorCode::HttpPayloadTooLarge => "Request body is too large.",
-        ErrorCode::HttpHeadersTooLarge => "Request headers are too large.",
-        ErrorCode::HttpRequestTimeout => "Request timed out.",
-        ErrorCode::HttpBadRequest => match err.message.as_str() {
-            "Malformed HTTP request."
-            | "Chunked transfer-encoding is not supported."
-            | "Transfer-encoding is not supported."
-            | "Invalid Content-Length."
-            | "Request body is not valid UTF-8."
-            | "Request target must start with \"/\"."
-            // Extractor errors (slice 4): code + message on the wire,
-            // details never.
-            | "Invalid query string."
-            | "Request body must be valid JSON." => err.message.as_str(),
-            _ => "Malformed HTTP request.",
-        },
-        _ => err.message.as_str(),
-    };
-    let body = format!(
-        "{{\"error\":{{\"code\":\"{}\",\"message\":\"{}\"}}}}",
-        json_escape(err.code.as_str()),
-        json_escape(message)
+fn send_error(stream: &mut TcpStream, err: &KianError, request_id: &str) {
+    let response = problem_response(err, Some(request_id));
+    // problem_response already carries x-request-id; write_response
+    // appends it authoritatively, so drop it here to avoid a duplicate.
+    let headers: Vec<(String, String)> = response
+        .headers
+        .into_iter()
+        .filter(|(name, _)| name != "x-request-id")
+        .collect();
+    write_response(
+        stream,
+        response.status,
+        &headers,
+        response.body.as_bytes(),
+        request_id,
     );
-    write_response(stream, status_for(err.code), &headers, body.as_bytes());
 }
 
-fn send_response(stream: &mut TcpStream, response: &Response) {
+fn send_response(stream: &mut TcpStream, response: &Response, request_id: &str) {
     // Framing headers are ours: the handler's content-length is overwritten
     // and every response closes the connection.
     let headers: Vec<(String, String)> = response
@@ -1023,6 +931,7 @@ fn send_response(stream: &mut TcpStream, response: &Response) {
             !name.eq_ignore_ascii_case("content-length")
                 && !name.eq_ignore_ascii_case("connection")
                 && !name.eq_ignore_ascii_case("transfer-encoding")
+                && !name.eq_ignore_ascii_case("x-request-id")
         })
         .cloned()
         .collect();
@@ -1031,10 +940,16 @@ fn send_response(stream: &mut TcpStream, response: &Response) {
     } else {
         response.body.as_bytes()
     };
-    write_response(stream, response.status, &headers, body);
+    write_response(stream, response.status, &headers, body, request_id);
 }
 
-fn write_response(stream: &mut TcpStream, status: u16, headers: &[(String, String)], body: &[u8]) {
+fn write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+    request_id: &str,
+) {
     let mut head = format!("HTTP/1.1 {status} {}\r\n", reason_phrase(status));
     for (name, value) in headers {
         head.push_str(name);
@@ -1042,6 +957,9 @@ fn write_response(stream: &mut TcpStream, status: u16, headers: &[(String, Strin
         head.push_str(value);
         head.push_str("\r\n");
     }
+    // Server-authoritative x-request-id (slice 5): after handler/error
+    // headers, before content-length/connection.
+    head.push_str(&format!("x-request-id: {request_id}\r\n"));
     head.push_str(&format!(
         "content-length: {}\r\nconnection: close\r\n\r\n",
         body.len()
@@ -1073,20 +991,4 @@ fn finish(stream: &mut TcpStream) {
             Err(_) => break,
         }
     }
-}
-
-fn json_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
 }

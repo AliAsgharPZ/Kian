@@ -41,3 +41,10 @@ export {
   header,
   query,
 } from "./extract.ts";
+export {
+  errorStatus,
+  generateRequestId,
+  isValidRequestId,
+  problemResponse,
+  resolveRequestId,
+} from "./problem.ts";

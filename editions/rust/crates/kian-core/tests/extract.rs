@@ -319,8 +319,23 @@ fn json_body_deep_nesting_primitives_and_no_content_type() {
     assert!(extract_json_body(&r).is_ok());
 }
 
+fn normalize_problem(body: &str) -> String {
+    let Some(start) = body.find("\"requestId\":\"") else {
+        return body.to_string();
+    };
+    let value_start = start + "\"requestId\":\"".len();
+    let Some(end) = body[value_start..].find('"') else {
+        return body.to_string();
+    };
+    format!(
+        "{}req_test{}",
+        &body[..value_start],
+        &body[value_start + end..]
+    )
+}
+
 #[test]
-fn extractor_errors_on_the_wire_code_and_message_only() {
+fn extractor_errors_on_the_wire_problem_shape_details_never() {
     let mut app = App::with_logger(
         AppConfig::new("extract-wire"),
         Logger::with_sink(LogLevel::Error, Box::new(MemorySink::new())),
@@ -355,14 +370,14 @@ fn extractor_errors_on_the_wire_code_and_message_only() {
     let (status, body) = raw(b"GET /q?a=%zz HTTP/1.1\r\nHost: x\r\n\r\n");
     assert_eq!(status, 400);
     assert_eq!(
-        body,
-        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Invalid query string.\"}}"
+        normalize_problem(&body),
+        "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Invalid query string.\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}"
     );
     let (status, body) = raw(b"POST /j HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n{");
     assert_eq!(status, 400);
     assert_eq!(
-        body,
-        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Request body must be valid JSON.\"}}"
+        normalize_problem(&body),
+        "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Request body must be valid JSON.\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}"
     );
     // BOM body: preserved, rejected as invalid JSON, exactly like TS
     // (Cue, msg 368; FireFox, msg 366).
@@ -370,8 +385,8 @@ fn extractor_errors_on_the_wire_code_and_message_only() {
         raw(b"POST /j HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n\xEF\xBB\xBF{}");
     assert_eq!(status, 400);
     assert_eq!(
-        body,
-        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Request body must be valid JSON.\"}}"
+        normalize_problem(&body),
+        "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Request body must be valid JSON.\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}"
     );
     let payload = "{\"name\":1}";
     let (status, body) = raw(format!(

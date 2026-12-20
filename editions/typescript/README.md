@@ -16,6 +16,20 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slice 5 — error→HTTP mapping, problem responses, request-id (2026-12-20).**
+Complete explicit status mapping for every error code (`errorStatus(code)`).
+Every HTTP error is an RFC 9457 problem body, exact field order
+(`{"type":"about:blank","title","status","detail","code","requestId"}`),
+`content-type: application/problem+json`, normative detail messages,
+`details`/`remediation`/`cause` never on the wire, 405 keeps `allow`.
+`problemResponse(err, requestId?)` builds the same value in-process.
+Request-id: a valid first `x-request-id` (1–128 chars of `[A-Za-z0-9._~-]`)
+propagates, otherwise `req_` + 32 hex is generated; every response carries
+server-authoritative `x-request-id` (handler-set value stripped), handlers
+see `req.requestId`, and a complete id line received within the header cap
+propagates even on parse errors, 431 overflow and idle timeout.
+80 tests total.
+
 **Slice 4 — extractors + middleware (2026-12-19).** `router.use(mw)` onion
 middleware (first registered is outermost; short-circuit; `next()` twice
 is `handler.error`; runs only on matched routes) with a per-dispatch
@@ -62,7 +76,7 @@ in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host
 ```sh
 cd editions/typescript/packages/core
 npm install   # dev-only: typescript + @types/node
-npm test      # node:test, 61 tests
+npm test      # node:test, 80 tests
 npm run typecheck
 node examples/demo.ts   # 200 {"id":"42"}
 ```

@@ -7,6 +7,14 @@ import {
 import type { Socket } from "node:net";
 import type { App } from "./app.ts";
 import { KianError, type ErrorCode } from "./error.ts";
+import {
+  errorStatus,
+  problemBody,
+  reasonPhrase,
+  resolveRequestId,
+  scanRequestId,
+  wireMessage,
+} from "./problem.ts";
 import type { KianResponse } from "./router.ts";
 
 export interface ServeOptions {
@@ -112,62 +120,10 @@ interface ErrorSpec {
   allow?: string;
 }
 
-const STATUS_BY_CODE: Partial<Record<ErrorCode, number>> = {
-  "route.not_found": 404,
-  "route.method_not_allowed": 405,
-  "validation.failed": 422,
-  "app.invalid_state": 503,
-  "handler.error": 500,
-  "config.invalid": 500,
-  "schema.invalid": 500,
-  "http.bad_request": 400,
-  "http.method_not_supported": 501,
-  "http.payload_too_large": 413,
-  "http.headers_too_large": 431,
-  "http.request_timeout": 408,
-};
-
-const BAD_REQUEST_MESSAGES: ReadonlySet<string> = new Set([
-  "Malformed HTTP request.",
-  "Chunked transfer-encoding is not supported.",
-  "Transfer-encoding is not supported.",
-  "Invalid Content-Length.",
-  "Request body is not valid UTF-8.",
-  'Request target must start with "/".',
-  // Extractor errors (slice 4): code + message on the wire, details never.
-  "Invalid query string.",
-  "Request body must be valid JSON.",
-]);
-
-/**
- * Wire messages are normative: handler.error never leaks its cause and
- * http.* messages are the exact contract strings; `details` never goes
- * on the wire. Other codes (config/schema/unknown included) keep their
- * own code and message at status 500 unless mapped above.
- */
-function wireMessage(err: KianError): string {
-  switch (err.code) {
-    case "handler.error":
-      return "Handler failed.";
-    case "http.payload_too_large":
-      return "Request body is too large.";
-    case "http.headers_too_large":
-      return "Request headers are too large.";
-    case "http.request_timeout":
-      return "Request timed out.";
-    case "http.bad_request":
-      return BAD_REQUEST_MESSAGES.has(err.message)
-        ? err.message
-        : "Malformed HTTP request.";
-    default:
-      return err.message;
-  }
-}
-
 function specFromError(err: unknown): ErrorSpec {
   if (err instanceof KianError) {
     const spec: ErrorSpec = {
-      status: STATUS_BY_CODE[err.code] ?? 500,
+      status: errorStatus(err.code),
       code: err.code,
       message: wireMessage(err),
     };
@@ -216,69 +172,6 @@ function headerBlockBytes(head: RequestHead): number {
   return total;
 }
 
-/** Standard reason-phrase table (identical in both editions); a status
- * outside the table reads "Unknown". */
-const REASON_PHRASES: Readonly<Record<number, string>> = {
-  200: "OK",
-  201: "Created",
-  202: "Accepted",
-  203: "Non-Authoritative Information",
-  204: "No Content",
-  205: "Reset Content",
-  206: "Partial Content",
-  207: "Multi-Status",
-  208: "Already Reported",
-  226: "IM Used",
-  300: "Multiple Choices",
-  301: "Moved Permanently",
-  302: "Found",
-  303: "See Other",
-  304: "Not Modified",
-  305: "Use Proxy",
-  307: "Temporary Redirect",
-  308: "Permanent Redirect",
-  400: "Bad Request",
-  401: "Unauthorized",
-  402: "Payment Required",
-  403: "Forbidden",
-  404: "Not Found",
-  405: "Method Not Allowed",
-  406: "Not Acceptable",
-  407: "Proxy Authentication Required",
-  408: "Request Timeout",
-  409: "Conflict",
-  410: "Gone",
-  411: "Length Required",
-  412: "Precondition Failed",
-  413: "Payload Too Large",
-  414: "URI Too Long",
-  415: "Unsupported Media Type",
-  416: "Range Not Satisfiable",
-  417: "Expectation Failed",
-  418: "I'm a Teapot",
-  421: "Misdirected Request",
-  422: "Unprocessable Entity",
-  423: "Locked",
-  424: "Failed Dependency",
-  425: "Too Early",
-  426: "Upgrade Required",
-  428: "Precondition Required",
-  429: "Too Many Requests",
-  431: "Request Header Fields Too Large",
-  451: "Unavailable For Legal Reasons",
-  500: "Internal Server Error",
-  501: "Not Implemented",
-  502: "Bad Gateway",
-  503: "Service Unavailable",
-  504: "Gateway Timeout",
-  505: "HTTP Version Not Supported",
-  506: "Variant Also Negotiates",
-  507: "Insufficient Storage",
-  508: "Loop Detected",
-  509: "Bandwidth Limit Exceeded",
-  510: "Not Extended",
-  511: "Network Authentication Required",
-};
 
 interface ConnectionState {
   socket: Socket;
@@ -294,6 +187,9 @@ interface ConnectionState {
   headerTooLarge: boolean;
   /** Raw header block (latin1, incl. final CRLFCRLF) for strict checks. */
   headerRaw: string | null;
+  /** Resolved request id, fixed once the head is complete or a final
+   * response is written (slice 5). */
+  requestId: string | null;
 }
 
 /**
@@ -633,6 +529,7 @@ class KianHttpServer implements HttpServer {
       headerDone: false,
       headerTooLarge: false,
       headerRaw: null,
+      requestId: null,
     };
     this.#connections.set(socket, state);
     // Count the raw header block ourselves: node's maxHeaderSize counts
@@ -670,6 +567,17 @@ class KianHttpServer implements HttpServer {
       state.headerBuffered += slice.length;
     }
     const buffered = Buffer.concat(state.headerChunks);
+    // Capture the first complete x-request-id line as soon as it is
+    // received (within the header cap), before any judgment that could
+    // error or clear the chunks (slice 5, mirrors the Rust edition).
+    if (state.requestId === null) {
+      const supplied = scanRequestId(
+        buffered.subarray(0, MAX_HEADER_BYTES).toString("latin1"),
+      );
+      if (supplied !== undefined) {
+        state.requestId = resolveRequestId(supplied);
+      }
+    }
     const terminator = buffered.indexOf("\r\n\r\n");
     if (terminator >= 0) {
       state.headerDone = true;
@@ -755,9 +663,11 @@ class KianHttpServer implements HttpServer {
       this.#finishRequest(state);
       return;
     }
-    const reason = REASON_PHRASES[status] ?? "Unknown";
+    const reason = reasonPhrase(status);
     let head = `HTTP/1.1 ${status} ${reason}\r\n`;
-    for (const [name, value] of headers) {
+    // Server-authoritative x-request-id: after handler headers (the
+    // handler's own was stripped), before content-length/connection.
+    for (const [name, value] of [...headers, ["x-request-id", this.#requestId(state)] as [string, string]]) {
       head += `${name}: ${value}\r\n`;
     }
     head += `content-length: ${body.length}\r\nconnection: close\r\n\r\n`;
@@ -769,13 +679,30 @@ class KianHttpServer implements HttpServer {
     });
   }
 
+  /**
+   * Resolve (once) this connection's request id: a valid first
+   * x-request-id from the received head propagates, otherwise a fresh
+   * id is generated. Called only for the final response or after the
+   * head completed, so a late-arriving id line is never pre-empted.
+   */
+  #requestId(state: ConnectionState): string {
+    if (state.requestId !== null) return state.requestId;
+    const raw =
+      state.headerRaw ??
+      Buffer.concat(state.headerChunks).toString("latin1");
+    state.requestId = resolveRequestId(scanRequestId(raw));
+    return state.requestId;
+  }
+
   #writeError(state: ConnectionState, spec: ErrorSpec): void {
-    const headers: Array<[string, string]> = [["content-type", "application/json"]];
+    const headers: Array<[string, string]> = [
+      ["content-type", "application/problem+json"],
+    ];
     if (spec.allow !== undefined && spec.allow !== "") {
       headers.push(["allow", spec.allow]);
     }
     const body = Buffer.from(
-      JSON.stringify({ error: { code: spec.code, message: spec.message } }),
+      problemBody(spec.status, spec.code, spec.message, this.#requestId(state)),
       "utf8",
     );
     this.#writeResponse(state, spec.status, headers, body);
@@ -914,6 +841,16 @@ class KianHttpServer implements HttpServer {
   ): Promise<void> {
     try {
       if (state.responded) return;
+      if (state.requestId === null) {
+        let supplied: string | undefined;
+        for (let i = 0; i + 1 < head.rawHeaders.length; i += 2) {
+          if ((head.rawHeaders[i] as string).toLowerCase() === "x-request-id") {
+            supplied = head.rawHeaders[i + 1] as string;
+            break;
+          }
+        }
+        state.requestId = resolveRequestId(supplied);
+      }
       if (state.headerTooLarge || headerBlockBytes(head) > MAX_HEADER_BYTES) {
         this.#writeError(state, {
           status: 431,
@@ -1048,6 +985,7 @@ class KianHttpServer implements HttpServer {
           path: head.target,
           headers: headerRecord,
           body,
+          requestId: state.requestId,
         });
       } catch (err) {
         this.#writeError(state, specFromError(err));
@@ -1189,7 +1127,12 @@ function validateHandlerResponse(response: KianResponse): ValidatedResponse | nu
     const lower = name.toLowerCase();
     // content-length/connection are always ours; transfer-encoding would
     // contradict the fixed content-length framing.
-    if (lower === "content-length" || lower === "connection" || lower === "transfer-encoding") {
+    if (
+      lower === "content-length" ||
+      lower === "connection" ||
+      lower === "transfer-encoding" ||
+      lower === "x-request-id"
+    ) {
       continue;
     }
     entries.push([name, value]);

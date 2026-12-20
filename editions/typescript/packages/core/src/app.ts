@@ -68,6 +68,7 @@ export class App {
     path: string;
     headers?: Readonly<Record<string, string>>;
     body?: string;
+    requestId?: string;
   }): Promise<KianResponse> {
     if (this.#state !== "running") throw this.#invalidState("dispatch");
     return this.router.dispatch(input);

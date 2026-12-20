@@ -16,6 +16,20 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slice 5 — error→HTTP mapping, problem responses, request-id (2026-12-20).**
+Complete explicit status mapping for every error code (`error_status(code)`).
+Every HTTP error is an RFC 9457 problem body, exact field order
+(`{"type":"about:blank","title","status","detail","code","requestId"}`),
+`content-type: application/problem+json`, normative detail messages,
+details/remediation/cause never on the wire, 405 keeps `allow`.
+`problem_response(&err, request_id)` builds the same value in-process.
+Request-id: a valid first `x-request-id` (1–128 chars of `[A-Za-z0-9._~-]`)
+propagates, otherwise `req_` + 32 hex is generated (time+pid+counter,
+zero crates); every response carries server-authoritative `x-request-id`
+(handler-set value stripped), handlers see `req.request_id`, and a complete
+id line received within the header cap propagates even on parse errors,
+431 overflow and idle timeout. 76 tests total.
+
 **Slice 4 — extractors + middleware (2026-12-19).** `router.use_middleware(mw)`
 onion middleware (first registered is outermost; short-circuit; `next()`
 twice is `handler.error`; runs only on matched routes) with a per-dispatch

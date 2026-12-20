@@ -1,4 +1,5 @@
 import { KianError } from "./error.ts";
+import { resolveRequestId } from "./problem.ts";
 
 export interface KianRequest {
   method: string;
@@ -6,6 +7,9 @@ export interface KianRequest {
   headers?: Readonly<Record<string, string>>;
   body?: string;
   params: Readonly<Record<string, string>>;
+  /** Resolved request id (slice 5): valid supplied id propagated,
+   * otherwise generated `req_` + 32 hex. Echoed as x-request-id. */
+  requestId: string;
   /** String state bag shared by middleware + handler for one dispatch.
    *  Null-prototype in dispatch, so `__proto__` is an ordinary key. */
   context: Record<string, string>;
@@ -111,6 +115,7 @@ export class Router {
     path: string;
     headers?: Readonly<Record<string, string>>;
     body?: string;
+    requestId?: string;
   }): Promise<KianResponse> {
     const method = input.method.toUpperCase();
     const pathSegments = segmentsOf(input.path);
@@ -148,12 +153,16 @@ export class Router {
     allowed.sort();
 
     if (best !== null) {
+      const headerId = Object.entries(input.headers ?? {}).find(
+        ([name]) => name.toLowerCase() === "x-request-id",
+      )?.[1];
       const req: KianRequest = {
         method,
         path: input.path,
         headers: input.headers ?? {},
         body: input.body,
         params: best.params,
+        requestId: resolveRequestId(input.requestId ?? headerId),
         // Null-prototype state bag: __proto__ is an ordinary key.
         context: Object.create(null),
       };

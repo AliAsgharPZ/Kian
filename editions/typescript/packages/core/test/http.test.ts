@@ -102,8 +102,35 @@ async function waitFor(condition: () => boolean, what: string): Promise<void> {
   assert.fail(`timed out waiting for ${what}`);
 }
 
+const PROBLEM_STATUS: Record<string, [number, string]> = {
+  "config.invalid": [500, "Internal Server Error"],
+  "route.not_found": [404, "Not Found"],
+  "route.method_not_allowed": [405, "Method Not Allowed"],
+  "app.invalid_state": [503, "Service Unavailable"],
+  "handler.error": [500, "Internal Server Error"],
+  "validation.failed": [422, "Unprocessable Entity"],
+  "http.bad_request": [400, "Bad Request"],
+  "http.method_not_supported": [501, "Not Implemented"],
+  "http.payload_too_large": [413, "Payload Too Large"],
+  "http.headers_too_large": [431, "Request Header Fields Too Large"],
+  "http.request_timeout": [408, "Request Timeout"],
+};
+
+/** Exact problem body with a placeholder request id (slice 5). */
 function errorJson(code: string, message: string): string {
-  return JSON.stringify({ error: { code, message } });
+  const [status, title] = PROBLEM_STATUS[code] as [number, string];
+  return JSON.stringify({
+    type: "about:blank",
+    title,
+    status,
+    detail: message,
+    code,
+    requestId: "req_test",
+  });
+}
+
+function normalizeProblem(body: string): string {
+  return body.replace(/"requestId":"[^"]*"/, '"requestId":"req_test"');
 }
 
 test("http 1. GET param route over socket -> 200, JSON, content-length, connection close", async () => {
@@ -156,10 +183,10 @@ test("http 3. unknown path -> 404 exact error JSON", async () => {
   await withServer(app, {}, async (_server, base) => {
     const res = await fetch(`${base}/nope`);
     assert.equal(res.status, 404);
-    assert.equal(res.headers.get("content-type"), "application/json");
+    assert.equal(res.headers.get("content-type"), "application/problem+json");
     assert.equal(res.headers.get("connection"), "close");
     assert.equal(
-      await res.text(),
+      normalizeProblem(await res.text()),
       errorJson("route.not_found", "No route for GET /nope."),
     );
   });
@@ -174,8 +201,8 @@ test("http 4. wrong method -> 405 + allow header", async () => {
     const res = await fetch(`${base}/thing`, { method: "POST", body: "x" });
     assert.equal(res.status, 405);
     assert.equal(res.headers.get("allow"), "DELETE, GET");
-    const body = (await res.json()) as { error: { code: string } };
-    assert.equal(body.error.code, "route.method_not_allowed");
+    const body = (await res.json()) as { code: string };
+    assert.equal(body.code, "route.method_not_allowed");
   });
 });
 
@@ -195,15 +222,15 @@ test("http 5. validation.failed -> 422; handler failure -> 500 handler.error", a
     const invalid = await fetch(`${base}/validate`, { method: "POST", body: "{}" });
     assert.equal(invalid.status, 422);
     assert.equal(
-      await invalid.text(),
+      normalizeProblem(await invalid.text()),
       errorJson("validation.failed", "Validation failed."),
     );
     const boom = await fetch(`${base}/boom`);
     assert.equal(boom.status, 500);
-    assert.equal(await boom.text(), errorJson("handler.error", "Handler failed."));
+    assert.equal(normalizeProblem(await boom.text()), errorJson("handler.error", "Handler failed."));
     const kianBoom = await fetch(`${base}/kian-boom`);
     assert.equal(kianBoom.status, 500);
-    assert.equal(await kianBoom.text(), errorJson("handler.error", "Handler failed."));
+    assert.equal(normalizeProblem(await kianBoom.text()), errorJson("handler.error", "Handler failed."));
   });
 });
 
@@ -219,7 +246,7 @@ test("http 6. PATCH raw -> 501 http.method_not_supported", async () => {
     assert.equal(res.status, 501);
     assert.equal(res.headers.get("connection"), "close");
     assert.equal(
-      res.body,
+      normalizeProblem(res.body),
       errorJson("http.method_not_supported", "Method PATCH is not supported."),
     );
   });
@@ -233,7 +260,7 @@ test("http 7. malformed -> 400; chunked -> 400; invalid UTF-8 body -> 400", asyn
     const malformed = await rawRequest(server.port, "GARBAGE\r\n\r\n");
     assert.equal(malformed.status, 400);
     assert.equal(
-      malformed.body,
+      normalizeProblem(malformed.body),
       errorJson("http.bad_request", "Malformed HTTP request."),
     );
 
@@ -244,7 +271,7 @@ test("http 7. malformed -> 400; chunked -> 400; invalid UTF-8 body -> 400", asyn
     );
     assert.equal(chunked.status, 400);
     assert.equal(
-      chunked.body,
+      normalizeProblem(chunked.body),
       errorJson(
         "http.bad_request",
         "Chunked transfer-encoding is not supported.",
@@ -263,7 +290,7 @@ test("http 7. malformed -> 400; chunked -> 400; invalid UTF-8 body -> 400", asyn
     );
     assert.equal(invalidUtf8.status, 400);
     assert.equal(
-      invalidUtf8.body,
+      normalizeProblem(invalidUtf8.body),
       errorJson("http.bad_request", "Request body is not valid UTF-8."),
     );
   });
@@ -277,7 +304,7 @@ test("http 8. body over maxBodyBytes -> 413 before reading body", async () => {
     const res = await fetch(`${base}/echo`, { method: "POST", body: "12345" });
     assert.equal(res.status, 413);
     assert.equal(
-      await res.text(),
+      normalizeProblem(await res.text()),
       errorJson("http.payload_too_large", "Request body is too large."),
     );
     // Declared length alone triggers it: no body bytes are ever sent.
@@ -311,7 +338,7 @@ test("http 9. oversized headers -> 431; header block at exactly 16384 accepted",
     const over = await rawRequest(server.port, overLimit);
     assert.equal(over.status, 431);
     assert.equal(
-      over.body,
+      normalizeProblem(over.body),
       errorJson("http.headers_too_large", "Request headers are too large."),
     );
 
@@ -472,7 +499,7 @@ test("http 13. slow client (partial headers) -> 408 after requestTimeoutMs", asy
     assert.ok(Date.now() - started >= 50, "408 arrived before the timeout");
     assert.equal(partial.status, 408);
     assert.equal(
-      partial.body,
+      normalizeProblem(partial.body),
       errorJson("http.request_timeout", "Request timed out."),
     );
 
@@ -483,7 +510,7 @@ test("http 13. slow client (partial headers) -> 408 after requestTimeoutMs", asy
     );
     assert.equal(stalledBody.status, 408);
     assert.equal(
-      stalledBody.body,
+      normalizeProblem(stalledBody.body),
       errorJson("http.request_timeout", "Request timed out."),
     );
   });
@@ -516,7 +543,7 @@ test("http 14. invalid handler status / CRLF header -> 500 handler.error", async
       const res = await fetch(`${base}${path}`);
       assert.equal(res.status, 500, path);
       assert.equal(
-        await res.text(),
+        normalizeProblem(await res.text()),
         errorJson("handler.error", "Handler failed."),
         path,
       );
@@ -671,7 +698,7 @@ test("http extra: absolute target -> 400; unknown method and HEAD -> 501 with bo
     );
     assert.equal(absolute.status, 400);
     assert.equal(
-      absolute.body,
+      normalizeProblem(absolute.body),
       errorJson("http.bad_request", 'Request target must start with "/".'),
     );
 
@@ -681,14 +708,14 @@ test("http extra: absolute target -> 400; unknown method and HEAD -> 501 with bo
     );
     assert.equal(unknown.status, 501);
     assert.equal(
-      unknown.body,
+      normalizeProblem(unknown.body),
       errorJson("http.method_not_supported", "Method FOO is not supported."),
     );
 
     const head = await rawRequest(server.port, "HEAD /x HTTP/1.1\r\nHost: a\r\n\r\n");
     assert.equal(head.status, 501);
     assert.equal(
-      head.body,
+      normalizeProblem(head.body),
       errorJson("http.method_not_supported", "Method HEAD is not supported."),
     );
     assert.equal(head.headers.get("content-length"), String(head.body.length));
@@ -707,7 +734,7 @@ test("http extra: duplicate/invalid Content-Length -> 400", async () => {
     );
     assert.equal(duplicate.status, 400);
     assert.equal(
-      duplicate.body,
+      normalizeProblem(duplicate.body),
       errorJson("http.bad_request", "Invalid Content-Length."),
     );
 
@@ -717,7 +744,7 @@ test("http extra: duplicate/invalid Content-Length -> 400", async () => {
     );
     assert.equal(invalid.status, 400);
     assert.equal(
-      invalid.body,
+      normalizeProblem(invalid.body),
       errorJson("http.bad_request", "Invalid Content-Length."),
     );
   });
@@ -760,8 +787,8 @@ test("http extra: app stopped after serve -> 503 app.invalid_state", async () =>
     app.stop();
     const res = await fetch(`http://127.0.0.1:${server.port}/x`);
     assert.equal(res.status, 503);
-    const body = (await res.json()) as { error: { code: string } };
-    assert.equal(body.error.code, "app.invalid_state");
+    const body = (await res.json()) as { code: string };
+    assert.equal(body.code, "app.invalid_state");
   } finally {
     await server.stop();
   }
@@ -869,7 +896,7 @@ test("http locks: strict parser (version, CRLF, colon space, Host, target, metho
     for (const [name, raw, status, body] of cases) {
       const res = await rawRequest(server.port, raw);
       assert.equal(res.status, status, name);
-      assert.equal(res.body, body, name);
+      assert.equal(normalizeProblem(res.body), body, name);
     }
 
     // Exactly 100 headers accepted, 101 -> 431.
@@ -881,7 +908,7 @@ test("http locks: strict parser (version, CRLF, colon space, Host, target, metho
     const tooMany = await rawRequest(server.port, headers(100));
     assert.equal(tooMany.status, 431);
     assert.equal(
-      tooMany.body,
+      normalizeProblem(tooMany.body),
       errorJson("http.headers_too_large", "Request headers are too large."),
     );
 
@@ -942,7 +969,7 @@ test("http locks: handler status 200..599, reason phrases, error message normali
     for (const path of ["/s100", "/s199"]) {
       const res = await fetch(`${base}${path}`);
       assert.equal(res.status, 500, path);
-      assert.equal(await res.text(), errorJson("handler.error", "Handler failed."));
+      assert.equal(normalizeProblem(await res.text()), errorJson("handler.error", "Handler failed."));
     }
     const teapot = await rawRequest(
       server.port,
@@ -957,12 +984,12 @@ test("http locks: handler status 200..599, reason phrases, error message normali
 
     const custom = await fetch(`${base}/custom-handler-error`);
     assert.equal(custom.status, 500);
-    assert.equal(await custom.text(), errorJson("handler.error", "Handler failed."));
+    assert.equal(normalizeProblem(await custom.text()), errorJson("handler.error", "Handler failed."));
 
     const config = await fetch(`${base}/config-error`);
     assert.equal(config.status, 500);
     assert.equal(
-      await config.text(),
+      normalizeProblem(await config.text()),
       errorJson("config.invalid", "Invalid config: \"x\" must be y."),
     );
 
@@ -1058,7 +1085,7 @@ test("http locks 9-10: pre-header-block mapping, non-ASCII target", async () => 
       `GET /x HTTP/1.1\r\nHost: a\r\nX-Pad: ${"a".repeat(20000)}`,
     );
     assert.equal(overflow.status, 431, "overflow before CRLFCRLF");
-    assert.equal(overflow.body, tooLarge, "overflow before CRLFCRLF");
+    assert.equal(normalizeProblem(overflow.body), tooLarge, "overflow before CRLFCRLF");
 
     // Lock 9: the 101st complete header line before CRLFCRLF -> 431.
     const manyHeaders =
@@ -1066,13 +1093,13 @@ test("http locks 9-10: pre-header-block mapping, non-ASCII target", async () => 
       Array.from({ length: 100 }, (_, i) => `X-H${i}: v\r\n`).join("");
     const tooMany = await rawRequest(server.port, manyHeaders);
     assert.equal(tooMany.status, 431, "101st header before CRLFCRLF");
-    assert.equal(tooMany.body, tooLarge, "101st header before CRLFCRLF");
+    assert.equal(normalizeProblem(tooMany.body), tooLarge, "101st header before CRLFCRLF");
 
     // Lock 9: broken request line before CRLFCRLF -> generic malformed,
     // exact body, answered immediately (socket stays open on our side).
     const broken = await rawRequest(server.port, "GARBAGE\r\nHost: a\r\n");
     assert.equal(broken.status, 400, "broken request line before CRLFCRLF");
-    assert.equal(broken.body, malformed, "broken request line before CRLFCRLF");
+    assert.equal(normalizeProblem(broken.body), malformed, "broken request line before CRLFCRLF");
 
     // Lock 10: raw UTF-8 bytes in the target -> exact malformed, both
     // with a complete head and before CRLFCRLF; an unknown method does
@@ -1080,24 +1107,24 @@ test("http locks 9-10: pre-header-block mapping, non-ASCII target", async () => 
     const rawUtf8 = Buffer.from("GET /café HTTP/1.1\r\nHost: a\r\n\r\n", "utf8");
     const utf8 = await rawRequest(server.port, rawUtf8);
     assert.equal(utf8.status, 400, "raw UTF-8 target");
-    assert.equal(utf8.body, malformed, "raw UTF-8 target");
+    assert.equal(normalizeProblem(utf8.body), malformed, "raw UTF-8 target");
 
     const rawUtf8Partial = Buffer.from("GET /café HTTP/1.1\r\nHost: a\r\n", "utf8");
     const utf8Partial = await rawRequest(server.port, rawUtf8Partial);
     assert.equal(utf8Partial.status, 400, "raw UTF-8 target before CRLFCRLF");
-    assert.equal(utf8Partial.body, malformed, "raw UTF-8 target before CRLFCRLF");
+    assert.equal(normalizeProblem(utf8Partial.body), malformed, "raw UTF-8 target before CRLFCRLF");
 
     const rawLatin1 = Buffer.from("GET /caf\xe9 HTTP/1.1\r\nHost: a\r\n\r\n", "latin1");
     const latin1 = await rawRequest(server.port, rawLatin1);
     assert.equal(latin1.status, 400, "raw 0xe9 target byte");
-    assert.equal(latin1.body, malformed, "raw 0xe9 target byte");
+    assert.equal(normalizeProblem(latin1.body), malformed, "raw 0xe9 target byte");
 
     const unknownMethod = await rawRequest(
       server.port,
       Buffer.from("BREW /café HTTP/1.1\r\nHost: a\r\n\r\n", "utf8"),
     );
     assert.equal(unknownMethod.status, 400, "unknown method + raw UTF-8 target");
-    assert.equal(unknownMethod.body, malformed, "unknown method + raw UTF-8 target");
+    assert.equal(normalizeProblem(unknownMethod.body), malformed, "unknown method + raw UTF-8 target");
 
     const encoded = await rawRequest(
       server.port,
@@ -1151,7 +1178,7 @@ test("http amendment 3: wire-order precedence, semantic stall, app stop, exact b
     ): Promise<void> => {
       const res = await rawRequest(server.port, raw);
       assert.equal(res.status, status, name);
-      assert.equal(res.body, body, name);
+      assert.equal(normalizeProblem(res.body), body, name);
     };
 
     // 1) Count vs malformed: sequential in both complete and partial
@@ -1297,7 +1324,7 @@ test("http amendment 3: wire-order precedence, semantic stall, app stop, exact b
     const res = await rawRequest(server.port, "GET /x HTTP/1.1\r\nHost: a\r\n");
     assert.equal(res.status, 408);
     assert.equal(
-      res.body,
+      normalizeProblem(res.body),
       errorJson("http.request_timeout", "Request timed out."),
     );
   });

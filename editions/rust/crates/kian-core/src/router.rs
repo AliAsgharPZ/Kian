@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use crate::error::{ErrorCode, KianError, Result};
+use crate::problem::{is_valid_request_id, resolve_request_id};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -29,6 +30,10 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
     pub params: Vec<(String, String)>,
+    /// Resolved request id (slice 5). Empty before dispatch; dispatch
+    /// resolves explicit > x-request-id header > generated, so handlers
+    /// and middleware always see a valid id. Echoed as x-request-id.
+    pub request_id: String,
     /// String map shared by middleware and handler for one dispatch.
     pub context: Arc<Mutex<Vec<(String, String)>>>,
 }
@@ -41,8 +46,15 @@ impl Request {
             headers: Vec::new(),
             body: None,
             params: Vec::new(),
+            request_id: String::new(),
             context: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Set an explicit request id (resolved: valid kept, else generated).
+    pub fn with_request_id(mut self, request_id: &str) -> Self {
+        self.request_id = resolve_request_id(Some(request_id));
+        self
     }
 
     pub fn context_get(&self, name: &str) -> Option<String> {
@@ -267,6 +279,14 @@ impl Router {
         if let Some((route, params, _)) = best {
             let mut req = request.clone();
             req.params = params;
+            if !is_valid_request_id(&req.request_id) {
+                let header_id = req
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("x-request-id"))
+                    .map(|(_, value)| value.as_str());
+                req.request_id = resolve_request_id(header_id);
+            }
             // Fresh context per dispatch, shared by middleware + handler.
             req.context = Arc::new(Mutex::new(Vec::new()));
             return self.run_chain(0, route, &req);

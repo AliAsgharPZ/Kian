@@ -22,6 +22,7 @@ function req(partial: Partial<KianRequest>): KianRequest {
     path: "/",
     headers: {},
     params: {},
+    requestId: "req_test",
     context: {},
     ...partial,
   };
@@ -307,7 +308,11 @@ test("json body: deep nesting, primitives, Content-Type not required", () => {
   );
 });
 
-test("extractor errors on the wire: code+message only, details never", async () => {
+function normalizeProblem(body: string): string {
+  return body.replace(/"requestId":"[^"]*"/, '"requestId":"req_test"');
+}
+
+test("extractor errors on the wire: problem shape, details never", async () => {
   const app = createApp({ name: "extract-wire" }, { logSink: () => {} });
   app.router.get("/q", (r) => jsonResponse(200, extractQuery(r, s.object({}))));
   app.router.post("/j", (r) =>
@@ -320,14 +325,14 @@ test("extractor errors on the wire: code+message only, details never", async () 
     const badQuery = await fetch(`${base}/q?a=%zz`);
     assert.equal(badQuery.status, 400);
     assert.equal(
-      await badQuery.text(),
-      '{"error":{"code":"http.bad_request","message":"Invalid query string."}}',
+      normalizeProblem(await badQuery.text()),
+      '{"type":"about:blank","title":"Bad Request","status":400,"detail":"Invalid query string.","code":"http.bad_request","requestId":"req_test"}',
     );
     const badJson = await fetch(`${base}/j`, { method: "POST", body: "{" });
     assert.equal(badJson.status, 400);
     assert.equal(
-      await badJson.text(),
-      '{"error":{"code":"http.bad_request","message":"Request body must be valid JSON."}}',
+      normalizeProblem(await badJson.text()),
+      '{"type":"about:blank","title":"Bad Request","status":400,"detail":"Request body must be valid JSON.","code":"http.bad_request","requestId":"req_test"}',
     );
     // BOM body: preserved by the decoder, rejected as invalid JSON,
     // exactly like Rust (Cue, msg 368; FireFox, msg 366).
@@ -337,8 +342,8 @@ test("extractor errors on the wire: code+message only, details never", async () 
     });
     assert.equal(bomJson.status, 400);
     assert.equal(
-      await bomJson.text(),
-      '{"error":{"code":"http.bad_request","message":"Request body must be valid JSON."}}',
+      normalizeProblem(await bomJson.text()),
+      '{"type":"about:blank","title":"Bad Request","status":400,"detail":"Request body must be valid JSON.","code":"http.bad_request","requestId":"req_test"}',
     );
     const mismatch = await fetch(`${base}/j`, {
       method: "POST",

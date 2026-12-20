@@ -71,6 +71,23 @@ fn parse_response(raw: &[u8]) -> HttpResponse {
     }
 }
 
+/// Replace the generated request id with a placeholder so exact problem
+/// bodies can be asserted (slice 5).
+fn normalize_problem(body: &str) -> String {
+    let Some(start) = body.find("\"requestId\":\"") else {
+        return body.to_string();
+    };
+    let value_start = start + "\"requestId\":\"".len();
+    let Some(end) = body[value_start..].find('"') else {
+        return body.to_string();
+    };
+    format!(
+        "{}req_test{}",
+        &body[..value_start],
+        &body[value_start + end..]
+    )
+}
+
 /// Send raw bytes, read until the server closes, parse the response.
 fn raw_request(port: u16, bytes: &[u8]) -> HttpResponse {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
@@ -201,10 +218,10 @@ fn unknown_path_is_404_error_json() {
 
     let res = raw_request(server.port(), b"GET /nope HTTP/1.1\r\nHost: x\r\n\r\n");
     assert_eq!(res.status, 404);
-    assert_eq!(res.header("content-type"), Some("application/json"));
+    assert_eq!(res.header("content-type"), Some("application/problem+json"));
     assert_eq!(
-        res.body,
-        "{\"error\":{\"code\":\"route.not_found\",\"message\":\"No route for GET /nope.\"}}"
+        normalize_problem(&res.body),
+        "{\"type\":\"about:blank\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"No route for GET /nope.\",\"code\":\"route.not_found\",\"requestId\":\"req_test\"}"
     );
     server.stop().expect("stop");
 }
@@ -256,8 +273,8 @@ fn handler_validation_and_failure_statuses() {
     );
     assert_eq!(res.status, 422);
     assert_eq!(
-        res.body,
-        "{\"error\":{\"code\":\"validation.failed\",\"message\":\"Bad input.\"}}"
+        normalize_problem(&res.body),
+        "{\"type\":\"about:blank\",\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"Bad input.\",\"code\":\"validation.failed\",\"requestId\":\"req_test\"}"
     );
 
     for path in ["/fail", "/panic"] {
@@ -267,7 +284,7 @@ fn handler_validation_and_failure_statuses() {
         );
         assert_eq!(res.status, 500, "{path}");
         assert_eq!(
-            res.body, "{\"error\":{\"code\":\"handler.error\",\"message\":\"Handler failed.\"}}",
+            normalize_problem(&res.body), "{\"type\":\"about:blank\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"Handler failed.\",\"code\":\"handler.error\",\"requestId\":\"req_test\"}",
             "{path}"
         );
     }
@@ -289,8 +306,8 @@ fn unsupported_method_is_501() {
     );
     assert_eq!(res.status, 501);
     assert_eq!(
-        res.body,
-        "{\"error\":{\"code\":\"http.method_not_supported\",\"message\":\"Method PATCH is not supported.\"}}"
+        normalize_problem(&res.body),
+        "{\"type\":\"about:blank\",\"title\":\"Not Implemented\",\"status\":501,\"detail\":\"Method PATCH is not supported.\",\"code\":\"http.method_not_supported\",\"requestId\":\"req_test\"}"
     );
     // HEAD is 501 with the error body present on the wire (locked).
     let head = raw_request(server.port(), b"HEAD /thing HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -316,8 +333,8 @@ fn malformed_chunked_and_invalid_utf8_are_400() {
     let res = raw_request(port, b"HELLO\r\n\r\n");
     assert_eq!(res.status, 400);
     assert_eq!(
-        res.body,
-        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Malformed HTTP request.\"}}"
+        normalize_problem(&res.body),
+        "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Malformed HTTP request.\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}"
     );
 
     let res = raw_request(
@@ -583,7 +600,7 @@ fn invalid_handler_response_is_500() {
         );
         assert_eq!(res.status, 500, "{path}");
         assert_eq!(
-            res.body, "{\"error\":{\"code\":\"handler.error\",\"message\":\"Handler failed.\"}}",
+            normalize_problem(&res.body), "{\"type\":\"about:blank\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"Handler failed.\",\"code\":\"handler.error\",\"requestId\":\"req_test\"}",
             "{path}"
         );
     }
@@ -803,7 +820,7 @@ fn locks_strict_parser() {
     let server = serve(app);
     let port = server.port();
     let malformed =
-        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Malformed HTTP request.\"}}";
+        "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Malformed HTTP request.\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}";
     let cases: Vec<(&str, Vec<u8>, u16, &str)> = vec![
         (
             "HTTP/1.0",
@@ -833,13 +850,13 @@ fn locks_strict_parser() {
             "OPTIONS *",
             b"OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
             400,
-            "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Request target must start with \\\"/\\\".\"}}",
+            "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Request target must start with \\\"/\\\".\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}",
         ),
         (
             "lowercase method",
             b"get /x HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
             501,
-            "{\"error\":{\"code\":\"http.method_not_supported\",\"message\":\"Method get is not supported.\"}}",
+            "{\"type\":\"about:blank\",\"title\":\"Not Implemented\",\"status\":501,\"detail\":\"Method get is not supported.\",\"code\":\"http.method_not_supported\",\"requestId\":\"req_test\"}",
         ),
         (
             "non-ASCII header value",
@@ -852,13 +869,13 @@ fn locks_strict_parser() {
             b"POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\nabc"
                 .to_vec(),
             400,
-            "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Chunked transfer-encoding is not supported.\"}}",
+            "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Chunked transfer-encoding is not supported.\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}",
         ),
     ];
     for (name, raw, status, body) in cases {
         let res = raw_request(port, &raw);
         assert_eq!(res.status, status, "{name}");
-        assert_eq!(res.body, body, "{name}");
+        assert_eq!(normalize_problem(&res.body), body, "{name}");
     }
 
     // Exactly 100 headers accepted, 101 -> 431.
@@ -966,8 +983,8 @@ fn locks_handler_status_range_reason_phrases_and_message_normalization() {
         );
         assert_eq!(res.status, 500, "{path}");
         assert_eq!(
-            res.body,
-            "{\"error\":{\"code\":\"handler.error\",\"message\":\"Handler failed.\"}}"
+            normalize_problem(&res.body),
+            "{\"type\":\"about:blank\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"Handler failed.\",\"code\":\"handler.error\",\"requestId\":\"req_test\"}"
         );
     }
     let teapot = raw_request(port, b"GET /teapot HTTP/1.1\r\nHost: a\r\n\r\n");
@@ -981,14 +998,14 @@ fn locks_handler_status_range_reason_phrases_and_message_normalization() {
     );
     assert_eq!(custom.status, 500);
     assert_eq!(
-        custom.body,
-        "{\"error\":{\"code\":\"handler.error\",\"message\":\"Handler failed.\"}}"
+        normalize_problem(&custom.body),
+        "{\"type\":\"about:blank\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"Handler failed.\",\"code\":\"handler.error\",\"requestId\":\"req_test\"}"
     );
     let config = raw_request(port, b"GET /config-error HTTP/1.1\r\nHost: a\r\n\r\n");
     assert_eq!(config.status, 500);
     assert_eq!(
-        config.body,
-        "{\"error\":{\"code\":\"config.invalid\",\"message\":\"Invalid config: \\\"x\\\" must be y.\"}}"
+        normalize_problem(&config.body),
+        "{\"type\":\"about:blank\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"Invalid config: \\\"x\\\" must be y.\",\"code\":\"config.invalid\",\"requestId\":\"req_test\"}"
     );
 
     // Non-ASCII body round-trips; content-length counts bytes.
@@ -1181,9 +1198,9 @@ fn locks_9_10_pre_header_block_mapping_and_non_ascii_target() {
         .expect("register");
     let server = serve(app);
     let malformed =
-        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Malformed HTTP request.\"}}";
+        "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Malformed HTTP request.\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}";
     let too_large =
-        "{\"error\":{\"code\":\"http.headers_too_large\",\"message\":\"Request headers are too large.\"}}";
+        "{\"type\":\"about:blank\",\"title\":\"Request Header Fields Too Large\",\"status\":431,\"detail\":\"Request headers are too large.\",\"code\":\"http.headers_too_large\",\"requestId\":\"req_test\"}";
 
     // Lock 9: header overflow before CRLFCRLF -> its own locked 431,
     // exact body, without waiting for the blank line or the timeout.
@@ -1191,7 +1208,11 @@ fn locks_9_10_pre_header_block_mapping_and_non_ascii_target() {
     overflow.extend(std::iter::repeat_n(b'a', 20_000));
     let res = raw_request(server.port(), &overflow);
     assert_eq!(res.status, 431, "overflow before CRLFCRLF");
-    assert_eq!(res.body, too_large, "overflow before CRLFCRLF");
+    assert_eq!(
+        normalize_problem(&res.body),
+        too_large,
+        "overflow before CRLFCRLF"
+    );
 
     // Lock 9: the 101st complete header line before CRLFCRLF -> 431.
     let mut many = b"GET /x HTTP/1.1\r\nHost: a\r\n".to_vec();
@@ -1200,13 +1221,21 @@ fn locks_9_10_pre_header_block_mapping_and_non_ascii_target() {
     }
     let res = raw_request(server.port(), &many);
     assert_eq!(res.status, 431, "101st header before CRLFCRLF");
-    assert_eq!(res.body, too_large, "101st header before CRLFCRLF");
+    assert_eq!(
+        normalize_problem(&res.body),
+        too_large,
+        "101st header before CRLFCRLF"
+    );
 
     // Lock 9: broken request line before CRLFCRLF -> generic malformed,
     // exact body, answered immediately (socket stays open on our side).
     let res = raw_request(server.port(), b"GARBAGE\r\nHost: a\r\n");
     assert_eq!(res.status, 400, "broken request line before CRLFCRLF");
-    assert_eq!(res.body, malformed, "broken request line before CRLFCRLF");
+    assert_eq!(
+        normalize_problem(&res.body),
+        malformed,
+        "broken request line before CRLFCRLF"
+    );
 
     // Lock 10: raw UTF-8 bytes in the target -> exact malformed, both
     // with a complete head and before CRLFCRLF; an unknown method does
@@ -1216,25 +1245,37 @@ fn locks_9_10_pre_header_block_mapping_and_non_ascii_target() {
         "GET /café HTTP/1.1\r\nHost: a\r\n\r\n".as_bytes(),
     );
     assert_eq!(res.status, 400, "raw UTF-8 target");
-    assert_eq!(res.body, malformed, "raw UTF-8 target");
+    assert_eq!(normalize_problem(&res.body), malformed, "raw UTF-8 target");
 
     let res = raw_request(
         server.port(),
         "GET /café HTTP/1.1\r\nHost: a\r\n".as_bytes(),
     );
     assert_eq!(res.status, 400, "raw UTF-8 target before CRLFCRLF");
-    assert_eq!(res.body, malformed, "raw UTF-8 target before CRLFCRLF");
+    assert_eq!(
+        normalize_problem(&res.body),
+        malformed,
+        "raw UTF-8 target before CRLFCRLF"
+    );
 
     let res = raw_request(server.port(), b"GET /caf\xe9 HTTP/1.1\r\nHost: a\r\n\r\n");
     assert_eq!(res.status, 400, "raw 0xe9 target byte");
-    assert_eq!(res.body, malformed, "raw 0xe9 target byte");
+    assert_eq!(
+        normalize_problem(&res.body),
+        malformed,
+        "raw 0xe9 target byte"
+    );
 
     let res = raw_request(
         server.port(),
         "BREW /café HTTP/1.1\r\nHost: a\r\n\r\n".as_bytes(),
     );
     assert_eq!(res.status, 400, "unknown method + raw UTF-8 target");
-    assert_eq!(res.body, malformed, "unknown method + raw UTF-8 target");
+    assert_eq!(
+        normalize_problem(&res.body),
+        malformed,
+        "unknown method + raw UTF-8 target"
+    );
 
     let res = raw_request(server.port(), b"GET /caf%C3%A9 HTTP/1.1\r\nHost: a\r\n\r\n");
     assert_eq!(res.status, 404, "percent-encoded target unaffected");
@@ -1284,17 +1325,17 @@ fn amendment_3_wire_order_precedence_semantic_stall_app_stop_exact_bodies() {
     let server = serve_with(app, ServerConfig::default().with_max_body_bytes(8));
     let port = server.port();
     let malformed =
-        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Malformed HTTP request.\"}}";
+        "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Malformed HTTP request.\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}";
     let too_large =
-        "{\"error\":{\"code\":\"http.headers_too_large\",\"message\":\"Request headers are too large.\"}}";
+        "{\"type\":\"about:blank\",\"title\":\"Request Header Fields Too Large\",\"status\":431,\"detail\":\"Request headers are too large.\",\"code\":\"http.headers_too_large\",\"requestId\":\"req_test\"}";
     let invalid_cl =
-        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Invalid Content-Length.\"}}";
+        "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Invalid Content-Length.\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}";
     let payload =
-        "{\"error\":{\"code\":\"http.payload_too_large\",\"message\":\"Request body is too large.\"}}";
+        "{\"type\":\"about:blank\",\"title\":\"Payload Too Large\",\"status\":413,\"detail\":\"Request body is too large.\",\"code\":\"http.payload_too_large\",\"requestId\":\"req_test\"}";
     let check = |name: &str, raw: &[u8], status: u16, body: &str| {
         let res = raw_request(port, raw);
         assert_eq!(res.status, status, "{name}");
-        assert_eq!(res.body, body, "{name}");
+        assert_eq!(normalize_problem(&res.body), body, "{name}");
     };
 
     // 1) Count vs malformed: sequential in both complete and partial
@@ -1343,7 +1384,7 @@ fn amendment_3_wire_order_precedence_semantic_stall_app_stop_exact_bodies() {
         "unknown method stall",
         b"PATCH /x HTTP/1.1\r\n",
         501,
-        "{\"error\":{\"code\":\"http.method_not_supported\",\"message\":\"Method PATCH is not supported.\"}}",
+        "{\"type\":\"about:blank\",\"title\":\"Not Implemented\",\"status\":501,\"detail\":\"Method PATCH is not supported.\",\"code\":\"http.method_not_supported\",\"requestId\":\"req_test\"}",
     );
     check(
         "bad CL stall",
@@ -1367,7 +1408,7 @@ fn amendment_3_wire_order_precedence_semantic_stall_app_stop_exact_bodies() {
         "chunked TE stall",
         b"POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n",
         400,
-        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Chunked transfer-encoding is not supported.\"}}",
+        "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Chunked transfer-encoding is not supported.\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}",
     );
 
     // 3) Method/target outrank bad CL; first defect in wire order wins.
@@ -1375,13 +1416,13 @@ fn amendment_3_wire_order_precedence_semantic_stall_app_stop_exact_bodies() {
         "PATCH + bad CL",
         b"PATCH /x HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
         501,
-        "{\"error\":{\"code\":\"http.method_not_supported\",\"message\":\"Method PATCH is not supported.\"}}",
+        "{\"type\":\"about:blank\",\"title\":\"Not Implemented\",\"status\":501,\"detail\":\"Method PATCH is not supported.\",\"code\":\"http.method_not_supported\",\"requestId\":\"req_test\"}",
     );
     check(
         "OPTIONS * + bad CL",
         b"OPTIONS * HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
         400,
-        "{\"error\":{\"code\":\"http.bad_request\",\"message\":\"Request target must start with \\\"/\\\".\"}}",
+        "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Request target must start with \\\"/\\\".\",\"code\":\"http.bad_request\",\"requestId\":\"req_test\"}",
     );
     check(
         "bad CL before malformed header",
@@ -1468,8 +1509,8 @@ fn amendment_3_wire_order_precedence_semantic_stall_app_stop_exact_bodies() {
     let res = raw_request(slow.port(), b"GET /x HTTP/1.1\r\nHost: a\r\n");
     assert_eq!(res.status, 408);
     assert_eq!(
-        res.body,
-        "{\"error\":{\"code\":\"http.request_timeout\",\"message\":\"Request timed out.\"}}"
+        normalize_problem(&res.body),
+        "{\"type\":\"about:blank\",\"title\":\"Request Timeout\",\"status\":408,\"detail\":\"Request timed out.\",\"code\":\"http.request_timeout\",\"requestId\":\"req_test\"}"
     );
     slow.stop().expect("stop");
 
