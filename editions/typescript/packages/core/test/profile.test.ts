@@ -157,6 +157,18 @@ test("env 5. env override rescues invalid explicit value; final value validated"
   assert.equal(err.details.key, "shutdownTimeoutMs");
 });
 
+test("env 6. empty base name beats invalid env logLevel/timeout", () => {
+  for (const env of [
+    { KIAN_LOG_LEVEL: "loud" },
+    { KIAN_SHUTDOWN_TIMEOUT_MS: "0" },
+    { KIAN_SHUTDOWN_TIMEOUT_MS: "x" },
+  ]) {
+    const err = codeOf(() => loadConfig({ name: "" }, env));
+    assert.equal(err.code, "config.invalid", JSON.stringify(env));
+    assert.equal(err.details.key, "name", JSON.stringify(env));
+  }
+});
+
 test("capability 1. name grammar", () => {
   for (const good of ["a", "http.server", "a-b_c.d2", "x".repeat(128)]) {
     assert.equal(isValidCapabilityName(good), true, good);

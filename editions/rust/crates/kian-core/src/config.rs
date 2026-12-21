@@ -134,11 +134,15 @@ impl AppConfig {
         if let Some(value) = get("KIAN_PROFILE") {
             self = self.with_profile(Profile::parse(value)?);
         }
+        // Validate the effective name (env if present, else the base
+        // value) before parsing logLevel/timeout, so the error order
+        // profile -> name -> logLevel -> timeout holds regardless of
+        // which source supplied the invalid value.
         if let Some(value) = get("KIAN_NAME") {
-            if value.trim().is_empty() {
-                return Err(invalid("name", "a non-empty string"));
-            }
             self.name = value.to_string();
+        }
+        if self.name.trim().is_empty() {
+            return Err(invalid("name", "a non-empty string"));
         }
         if let Some(value) = get("KIAN_LOG_LEVEL") {
             self = self.with_log_level(parse_log_level(value)?);

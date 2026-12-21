@@ -187,6 +187,19 @@ fn env_5_env_override_rescues_invalid_explicit_value() {
 }
 
 #[test]
+fn env_6_empty_base_name_beats_invalid_env_log_level_and_timeout() {
+    for pairs in [
+        &[("KIAN_LOG_LEVEL", "loud")][..],
+        &[("KIAN_SHUTDOWN_TIMEOUT_MS", "0")][..],
+        &[("KIAN_SHUTDOWN_TIMEOUT_MS", "x")][..],
+    ] {
+        let err = AppConfig::new("").apply_env(&env(pairs)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigInvalid, "{pairs:?}");
+        assert_eq!(err.detail("key"), Some("name"), "{pairs:?}");
+    }
+}
+
+#[test]
 fn capability_1_name_grammar() {
     for good in ["a", "http.server", "a-b_c.d2"] {
         assert!(is_valid_capability_name(good), "{good}");
