@@ -119,17 +119,36 @@ export function loadConfig(
     .sort();
   if (unknown.length > 0) throw invalid(unknown[0]!, "a known KIAN_* environment variable");
 
-  const profile = env.KIAN_PROFILE !== undefined ? checkProfile(env.KIAN_PROFILE) : undefined;
-  const base = validateConfig(profile === undefined ? input : { ...input, profile });
+  const envProfile =
+    env.KIAN_PROFILE !== undefined ? checkProfile(env.KIAN_PROFILE) : undefined;
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw invalid("config", "an object");
+  }
+  const raw = input as unknown as Record<string, unknown>;
+  for (const key of Object.keys(raw)) {
+    if (!KNOWN_KEYS.includes(key)) throw invalid(key, "a known config key");
+  }
+  // Merge every layer first, then validate only the effective values:
+  // an env override replaces (and therefore rescues) an invalid explicit
+  // value instead of the base config failing before env is applied.
+  const profile =
+    envProfile ?? (raw.profile === undefined ? "development" : checkProfile(raw.profile));
+  const defaults = PROFILE_DEFAULTS[profile];
   return {
-    name: env.KIAN_NAME !== undefined ? checkName(env.KIAN_NAME) : base.name,
-    profile: base.profile,
+    name: env.KIAN_NAME !== undefined ? checkName(env.KIAN_NAME) : checkName(raw.name),
+    profile,
     logLevel:
-      env.KIAN_LOG_LEVEL !== undefined ? checkLogLevel(env.KIAN_LOG_LEVEL) : base.logLevel,
+      env.KIAN_LOG_LEVEL !== undefined
+        ? checkLogLevel(env.KIAN_LOG_LEVEL)
+        : raw.logLevel === undefined
+          ? defaults.logLevel
+          : checkLogLevel(raw.logLevel),
     shutdownTimeoutMs:
       env.KIAN_SHUTDOWN_TIMEOUT_MS !== undefined
         ? checkShutdownTimeoutMs(parseEnvTimeout(env.KIAN_SHUTDOWN_TIMEOUT_MS))
-        : base.shutdownTimeoutMs,
+        : raw.shutdownTimeoutMs === undefined
+          ? defaults.shutdownTimeoutMs
+          : checkShutdownTimeoutMs(raw.shutdownTimeoutMs),
   };
 }
 

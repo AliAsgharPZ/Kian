@@ -28,7 +28,7 @@ profile defaults), unknown `KIAN_*` keys fail fast with `config.invalid`,
 `config.profiles`, `error.problem`, `http.server`, `schema.validation`;
 unsupported/unknown is `capability.unsupported` (501), never a silent
 fallback; duplicate/invalid registration are structured errors too.
-92 tests total.
+93 tests total.
 
 **Slice 5 — error→HTTP mapping, problem responses, request-id (2026-12-20).**
 Complete explicit status mapping for every error code (`errorStatus(code)`).
@@ -90,7 +90,7 @@ in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host
 ```sh
 cd editions/typescript/packages/core
 npm install   # dev-only: typescript + @types/node
-npm test      # node:test, 92 tests
+npm test      # node:test, 93 tests
 npm run typecheck
 node examples/demo.ts   # 200 {"id":"42"}
 ```

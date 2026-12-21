@@ -168,6 +168,25 @@ fn env_4_invalid_values_key_and_order() {
 }
 
 #[test]
+fn env_5_env_override_rescues_invalid_explicit_value() {
+    let cfg = AppConfig::new("")
+        .with_shutdown_timeout_ms(0)
+        .apply_env(&env(&[
+            ("KIAN_NAME", "y"),
+            ("KIAN_SHUTDOWN_TIMEOUT_MS", "100"),
+        ]))
+        .unwrap();
+    assert_eq!(cfg.name, "y");
+    assert_eq!(cfg.shutdown_timeout_ms, 100);
+    // Without an env replacement the invalid explicit value still fails.
+    let err = AppConfig::new("x")
+        .with_shutdown_timeout_ms(0)
+        .apply_env(&env(&[]))
+        .unwrap_err();
+    assert_eq!(err.detail("key"), Some("shutdownTimeoutMs"));
+}
+
+#[test]
 fn capability_1_name_grammar() {
     for good in ["a", "http.server", "a-b_c.d2"] {
         assert!(is_valid_capability_name(good), "{good}");

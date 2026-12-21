@@ -139,6 +139,24 @@ test("env 4. invalid env values carry the config key, exact order profile>name>l
   );
 });
 
+test("env 5. env override rescues invalid explicit value; final value validated", () => {
+  assert.deepEqual(
+    loadConfig(
+      { name: "", profile: "bogus", logLevel: "loud", shutdownTimeoutMs: 0 } as never,
+      {
+        KIAN_NAME: "y",
+        KIAN_PROFILE: "test",
+        KIAN_LOG_LEVEL: "error",
+        KIAN_SHUTDOWN_TIMEOUT_MS: "100",
+      },
+    ),
+    { name: "y", profile: "test", logLevel: "error", shutdownTimeoutMs: 100 },
+  );
+  // Without an env replacement the invalid explicit value still fails.
+  const err = codeOf(() => loadConfig({ name: "x", shutdownTimeoutMs: 0 }, {}));
+  assert.equal(err.details.key, "shutdownTimeoutMs");
+});
+
 test("capability 1. name grammar", () => {
   for (const good of ["a", "http.server", "a-b_c.d2", "x".repeat(128)]) {
     assert.equal(isValidCapabilityName(good), true, good);

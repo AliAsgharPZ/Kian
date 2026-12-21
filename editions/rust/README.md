@@ -29,7 +29,7 @@ environment. Capability registry (`app.capabilities()`,
 `error.problem`, `http.server`, `schema.validation`;
 unsupported/unknown is `capability.unsupported` (501), never a silent
 fallback; duplicate/invalid registration are structured errors too.
-88 tests total.
+89 tests total.
 
 **Slice 5 — error→HTTP mapping, problem responses, request-id (2026-12-20).**
 Complete explicit status mapping for every error code (`error_status(code)`).
