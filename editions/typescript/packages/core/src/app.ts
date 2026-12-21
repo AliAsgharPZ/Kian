@@ -1,3 +1,4 @@
+import { builtinRegistry, CapabilityRegistry } from "./capability.ts";
 import { validateConfig, type AppConfig, type AppConfigInput } from "./config.ts";
 import { KianError } from "./error.ts";
 import { Logger, type LogSink } from "./log.ts";
@@ -19,6 +20,7 @@ export class App {
   readonly config: AppConfig;
   readonly logger: Logger;
   readonly router = new Router();
+  readonly capabilities: CapabilityRegistry = builtinRegistry();
   #state: AppState = "created";
   readonly #history: AppState[] = ["created"];
 
@@ -26,6 +28,10 @@ export class App {
     this.config = validateConfig(input);
     this.logger = new Logger(this.config.logLevel, options.logSink);
     this.#transition("configured");
+  }
+
+  requireCapability(name: string): void {
+    this.capabilities.require(name);
   }
 
   get state(): AppState {

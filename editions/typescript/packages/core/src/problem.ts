@@ -24,6 +24,9 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   "http.headers_too_large": 431,
   "http.request_timeout": 408,
   "http.bind_failed": 500,
+  "capability.unsupported": 501,
+  "capability.duplicate": 500,
+  "capability.invalid": 500,
 };
 
 export function errorStatus(code: ErrorCode): number {

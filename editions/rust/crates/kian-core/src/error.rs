@@ -17,6 +17,9 @@ pub enum ErrorCode {
     HttpHeadersTooLarge,
     HttpRequestTimeout,
     HttpBindFailed,
+    CapabilityUnsupported,
+    CapabilityDuplicate,
+    CapabilityInvalid,
 }
 
 impl ErrorCode {
@@ -36,6 +39,9 @@ impl ErrorCode {
             ErrorCode::HttpHeadersTooLarge => "http.headers_too_large",
             ErrorCode::HttpRequestTimeout => "http.request_timeout",
             ErrorCode::HttpBindFailed => "http.bind_failed",
+            ErrorCode::CapabilityUnsupported => "capability.unsupported",
+            ErrorCode::CapabilityDuplicate => "capability.duplicate",
+            ErrorCode::CapabilityInvalid => "capability.invalid",
         }
     }
 }

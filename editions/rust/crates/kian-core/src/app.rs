@@ -1,3 +1,4 @@
+use crate::capability::{builtin_registry, CapabilityRegistry};
 use crate::config::AppConfig;
 use crate::error::{ErrorCode, KianError, Result};
 use crate::log::Logger;
@@ -37,6 +38,7 @@ pub struct App {
     config: AppConfig,
     logger: Logger,
     router: Router,
+    capabilities: CapabilityRegistry,
     state: Mutex<AppState>,
     history: Mutex<Vec<AppState>>,
 }
@@ -65,6 +67,7 @@ impl App {
             config,
             logger,
             router: Router::new(),
+            capabilities: builtin_registry(),
             state: Mutex::new(AppState::Configured),
             history: Mutex::new(vec![AppState::Created, AppState::Configured]),
         }
@@ -76,6 +79,14 @@ impl App {
 
     pub fn logger(&self) -> &Logger {
         &self.logger
+    }
+
+    pub fn capabilities(&self) -> &CapabilityRegistry {
+        &self.capabilities
+    }
+
+    pub fn require_capability(&self, name: &str) -> Result<()> {
+        self.capabilities.require(name)
     }
 
     pub fn router_mut(&mut self) -> &mut Router {

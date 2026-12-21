@@ -1,10 +1,22 @@
 export { KianError, type ErrorCode, type KianErrorOptions } from "./error.ts";
 export {
+  isProduction,
+  loadConfig,
+  loadConfigFromEnv,
   validateConfig,
+  MAX_SHUTDOWN_TIMEOUT_MS,
   type AppConfig,
   type AppConfigInput,
   type LogLevel,
+  type Profile,
 } from "./config.ts";
+export {
+  builtinRegistry,
+  CapabilityRegistry,
+  isValidCapabilityName,
+  BUILTIN_CAPABILITIES,
+  type Capability,
+} from "./capability.ts";
 export { Logger, consoleSink, type LogRecord, type LogSink } from "./log.ts";
 export {
   Router,

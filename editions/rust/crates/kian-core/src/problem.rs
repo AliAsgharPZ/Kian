@@ -25,6 +25,9 @@ pub fn error_status(code: ErrorCode) -> u16 {
         ErrorCode::HttpHeadersTooLarge => 431,
         ErrorCode::HttpRequestTimeout => 408,
         ErrorCode::HttpBindFailed => 500,
+        ErrorCode::CapabilityUnsupported => 501,
+        ErrorCode::CapabilityDuplicate => 500,
+        ErrorCode::CapabilityInvalid => 500,
     }
 }
 

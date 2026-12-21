@@ -16,6 +16,21 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slice 6 — config profiles & capabilities (2026-12-21).**
+`Profile::{Development,Test,Production}` (default development) with
+per-profile defaults (test: `warn`/1000 ms; production: `info`/10000 ms;
+development unchanged `info`/5000 ms); explicit builder values always
+win, in any order. `AppConfig::apply_env(pairs)` applies `KIAN_NAME`/
+`KIAN_PROFILE`/`KIAN_LOG_LEVEL`/`KIAN_SHUTDOWN_TIMEOUT_MS` overrides
+(env > explicit > profile defaults), unknown `KIAN_*` keys fail fast
+with `config.invalid`, `AppConfig::from_env(name)` reads the real
+environment. Capability registry (`app.capabilities()`,
+`app.require_capability(name)`): built-ins `config.profiles`,
+`error.problem`, `http.server`, `schema.validation`;
+unsupported/unknown is `capability.unsupported` (501), never a silent
+fallback; duplicate/invalid registration are structured errors too.
+88 tests total.
+
 **Slice 5 — error→HTTP mapping, problem responses, request-id (2026-12-20).**
 Complete explicit status mapping for every error code (`error_status(code)`).
 Every HTTP error is an RFC 9457 problem body, exact field order

@@ -33,6 +33,9 @@ fn problem_1_status_mapping_is_complete_for_every_code() {
         (ErrorCode::HttpHeadersTooLarge, 431),
         (ErrorCode::HttpRequestTimeout, 408),
         (ErrorCode::HttpBindFailed, 500),
+        (ErrorCode::CapabilityUnsupported, 501),
+        (ErrorCode::CapabilityDuplicate, 500),
+        (ErrorCode::CapabilityInvalid, 500),
     ];
     for (code, status) in expected {
         assert_eq!(error_status(code), status, "{}", code.as_str());

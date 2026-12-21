@@ -1,10 +1,12 @@
-//! Kian kernel (Rust edition), slices 1-5: structured errors, config, logger,
+//! Kian kernel (Rust edition), slices 1-6: structured errors, config profiles
+//! and capabilities, logger,
 //! app lifecycle, in-memory router, schema & validation, HTTP server adapter
 //! on `std::net`. Zero external dependencies.
 
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod capability;
 pub mod config;
 pub mod error;
 pub mod extract;
@@ -15,7 +17,11 @@ pub mod router;
 pub mod schema;
 
 pub use app::{App, AppState};
-pub use config::AppConfig;
+pub use capability::{
+    builtin_registry, is_valid_capability_name, Capability, CapabilityRegistry,
+    BUILTIN_CAPABILITIES,
+};
+pub use config::{AppConfig, Profile, MAX_SHUTDOWN_TIMEOUT_MS};
 pub use error::{ErrorCode, KianError, Result};
 pub use extract::{
     extract_headers, extract_json_body, extract_json_body_with, extract_params, extract_query,

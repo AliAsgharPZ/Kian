@@ -12,7 +12,10 @@ export type ErrorCode =
   | "http.payload_too_large"
   | "http.headers_too_large"
   | "http.request_timeout"
-  | "http.bind_failed";
+  | "http.bind_failed"
+  | "capability.unsupported"
+  | "capability.duplicate"
+  | "capability.invalid";
 
 export interface KianErrorOptions {
   cause?: unknown;

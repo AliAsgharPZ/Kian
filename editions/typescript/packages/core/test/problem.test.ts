@@ -33,6 +33,9 @@ test("problem 1. status mapping is complete for every code", () => {
     "http.headers_too_large": 431,
     "http.request_timeout": 408,
     "http.bind_failed": 500,
+    "capability.unsupported": 501,
+    "capability.duplicate": 500,
+    "capability.invalid": 500,
   };
   for (const [code, status] of Object.entries(expected)) {
     assert.equal(errorStatus(code as ErrorCode), status, code);

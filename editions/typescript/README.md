@@ -16,6 +16,20 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slice 6 — config profiles & capabilities (2026-12-21).**
+`profile: "development" | "test" | "production"` (default development)
+with per-profile defaults (test: `warn`/1000 ms; production: `info`/
+10000 ms; development unchanged `info`/5000 ms); explicit values always
+win. `loadConfig(input, env)` applies `KIAN_NAME`/`KIAN_PROFILE`/
+`KIAN_LOG_LEVEL`/`KIAN_SHUTDOWN_TIMEOUT_MS` overrides (env > explicit >
+profile defaults), unknown `KIAN_*` keys fail fast with `config.invalid`,
+`loadConfigFromEnv` reads the real environment. Capability registry
+(`app.capabilities`, `app.requireCapability(name)`): built-ins
+`config.profiles`, `error.problem`, `http.server`, `schema.validation`;
+unsupported/unknown is `capability.unsupported` (501), never a silent
+fallback; duplicate/invalid registration are structured errors too.
+92 tests total.
+
 **Slice 5 — error→HTTP mapping, problem responses, request-id (2026-12-20).**
 Complete explicit status mapping for every error code (`errorStatus(code)`).
 Every HTTP error is an RFC 9457 problem body, exact field order
@@ -76,7 +90,7 @@ in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host
 ```sh
 cd editions/typescript/packages/core
 npm install   # dev-only: typescript + @types/node
-npm test      # node:test, 80 tests
+npm test      # node:test, 92 tests
 npm run typecheck
 node examples/demo.ts   # 200 {"id":"42"}
 ```
