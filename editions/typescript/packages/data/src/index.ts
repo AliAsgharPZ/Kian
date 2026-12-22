@@ -91,9 +91,11 @@ interface Scan {
 }
 
 /** SQLite whitespace exactly: space, tab, LF, FF, CR. NBSP and VT are
- * not whitespace (NBSP is an identifier character, VT a syntax error),
- * and a BOM is whitespace only at the very start of the SQL, where
- * SQLite itself skips it. Same set in the Rust edition. */
+ * not whitespace (NBSP is an identifier character, VT a syntax error).
+ * A BOM is skipped at the start of any token, wherever SQLite skips
+ * it (" \uFEFFBEGIN", "\uFEFF\uFEFFBEGIN", after a comment); inside an
+ * identifier it is an identifier character (a\uFEFFb is one word).
+ * Same rules in the Rust edition. */
 function isSqliteWhitespace(c: string): boolean {
   return c === " " || c === "\t" || c === "\n" || c === "\f" || c === "\r";
 }
@@ -160,7 +162,7 @@ function tokenize(sql: string): {
       tokens.push({ kind: "literal", text: "" });
       continue;
     }
-    if (isSqliteWhitespace(c) || (i === 0 && c === "\uFEFF")) {
+    if (isSqliteWhitespace(c) || c === "\uFEFF") {
       i++;
       continue;
     }
@@ -176,13 +178,14 @@ function tokenize(sql: string): {
       tokens.push({ kind: "param", text: "?" });
       continue;
     }
-    // Named parameters: SQLite accepts digit-start and non-ASCII names
-    // (@1, :123, $1, @é) and would silently bind NULL, so any @/:/$
-    // followed by an identifier character is the named fault.
+    // Named parameters: SQLite accepts digit-start, non-ASCII and
+    // $-start names (@1, :123, $1, @é, $$, @$, :$) and would silently
+    // bind NULL, so any @/:/$ followed by an identifier character
+    // ($ included) is the named fault.
     if (
       (c === "@" || c === ":" || c === "$") &&
       sql[i + 1] !== undefined &&
-      (isIdChar(sql[i + 1] as string) && sql[i + 1] !== "$")
+      isIdChar(sql[i + 1] as string)
     ) {
       noteFault({ kind: "named" });
       i++;
@@ -368,17 +371,48 @@ function scanSql(sql: unknown): Scan {
       // closes the innermost CASE.
       if (prev?.text === "." || next?.text === "=") continue;
       // Operand position: THEN end ELSE ..., ELSE end END, WHEN end,
-      // SELECT end, x > end — a bare column named end, not a closer.
-      // A CASE/trigger closing END follows a complete expression.
+      // SELECT end, x > end, FROM end / INTO end (table named end) —
+      // a bare identifier named end, not a closer. A CASE/trigger
+      // closing END follows a complete expression.
+      // by/like/glob/regexp/match/escape are themselves valid column
+      // names (THEN by END closes the CASE), so they put end in
+      // operand position only in their operator form, decided by
+      // the token before them: ORDER/GROUP/PARTITION/INDEXED BY end,
+      // <operand> [NOT] LIKE/GLOB/REGEXP/MATCH end, <pattern> ESCAPE
+      // end. THEN NOT like END still closes (NOT's operand is like).
+      const prevPrev = tokens[i - 2];
+      const operandEnd = (token: Token | undefined): boolean =>
+        token !== undefined &&
+        (token.kind === "literal" ||
+          token.kind === "param" ||
+          (token.kind === "symbol" && token.text === ")") ||
+          (token.kind === "word" &&
+            ![
+              "then", "else", "when", "case", "select", "where", "and",
+              "or", "not", "on", "having", "distinct", "as", "is", "in",
+              "between", "limit", "from", "into",
+            ].includes(token.text)));
+      const operatorForm =
+        prev?.kind === "word" &&
+        ((prev.text === "by" &&
+          prevPrev?.kind === "word" &&
+          ["order", "group", "partition", "indexed"].includes(prevPrev.text)) ||
+          (["like", "glob", "regexp", "match"].includes(prev.text) &&
+            (operandEnd(prevPrev) ||
+              (prevPrev?.kind === "word" &&
+                prevPrev.text === "not" &&
+                operandEnd(tokens[i - 3])))) ||
+          (prev.text === "escape" && operandEnd(prevPrev)));
       if (
-        prev !== undefined &&
-        ((prev.kind === "word" &&
-          [
-            "then", "else", "when", "case", "select", "where", "and", "or",
-            "not", "on", "having", "distinct", "by", "as", "is", "in",
-            "like", "between", "limit",
-          ].includes(prev.text)) ||
-          (prev.kind === "symbol" && "(,=<>+-*/%&|!~".includes(prev.text)))
+        operatorForm ||
+        (prev !== undefined &&
+          ((prev.kind === "word" &&
+            [
+              "then", "else", "when", "case", "select", "where", "and",
+              "or", "not", "on", "having", "distinct", "as", "is", "in",
+              "between", "limit", "from", "into",
+            ].includes(prev.text)) ||
+            (prev.kind === "symbol" && "(,=<>+-*/%&|!~".includes(prev.text))))
       ) {
         continue;
       }

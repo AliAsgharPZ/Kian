@@ -562,9 +562,11 @@ struct Scan {
 }
 
 /// SQLite whitespace exactly: space, tab, LF, FF, CR. NBSP and VT are
-/// not whitespace (NBSP is an identifier character, VT a syntax error),
-/// and a BOM is whitespace only at the very start of the SQL, where
-/// SQLite itself skips it. Same set in the TypeScript edition.
+/// not whitespace (NBSP is an identifier character, VT a syntax error).
+/// A BOM is skipped at the start of any token, wherever SQLite skips
+/// it (" \u{FEFF}BEGIN", "\u{FEFF}\u{FEFF}BEGIN", after a comment);
+/// inside an identifier it is an identifier character (a\u{FEFF}b is
+/// one word). Same rules in the TypeScript edition.
 fn is_sqlite_whitespace(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | 0x0C | b'\r')
 }
@@ -644,8 +646,10 @@ fn tokenize(sql: &str) -> (Vec<Token>, usize, Option<ScanFault>, usize) {
             i += 1;
             continue;
         }
-        if i == 0 && bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            // Leading BOM: SQLite skips it, so the scanner must too.
+        if bytes[i..].starts_with(&[0xEF, 0xBB, 0xBF]) {
+            // BOM at a token start: SQLite skips it, so the scanner
+            // must too (inside an identifier the word scan below
+            // consumes it as an identifier character instead).
             i += 3;
             continue;
         }
@@ -669,13 +673,11 @@ fn tokenize(sql: &str) -> (Vec<Token>, usize, Option<ScanFault>, usize) {
             });
             continue;
         }
-        // Named parameters: SQLite accepts digit-start and non-ASCII
-        // names (@1, :123, $1, @é) and would silently bind NULL, so any
-        // @/:/$ followed by an identifier character is the named fault.
-        if (c == b'@' || c == b':' || c == b'$')
-            && bytes
-                .get(i + 1)
-                .is_some_and(|b| is_id_char(*b) && *b != b'$')
+        // Named parameters: SQLite accepts digit-start, non-ASCII and
+        // $-start names (@1, :123, $1, @é, $$, @$, :$) and would
+        // silently bind NULL, so any @/:/$ followed by an identifier
+        // character ($ included) is the named fault.
+        if (c == b'@' || c == b':' || c == b'$') && bytes.get(i + 1).is_some_and(|b| is_id_char(*b))
         {
             if fault.is_none() {
                 fault = Some(ScanFault::Named);
@@ -922,52 +924,110 @@ fn scan_sql(sql: &str) -> Result<Scan> {
                 continue;
             }
             // Operand position: THEN end ELSE ..., ELSE end END, WHEN
-            // end, SELECT end, x > end — a bare column named end, not a
-            // closer. A CASE/trigger closing END follows a complete
+            // end, SELECT end, x > end, FROM end / INTO end (table
+            // named end) — a bare identifier named end, not a closer.
+            // A CASE/trigger closing END follows a complete
             // expression.
-            let operand_position = match prev {
-                Some(token) if token.kind == TokenKind::Word => matches!(
-                    token.text.as_str(),
-                    "then"
-                        | "else"
-                        | "when"
-                        | "case"
-                        | "select"
-                        | "where"
-                        | "and"
-                        | "or"
-                        | "not"
-                        | "on"
-                        | "having"
-                        | "distinct"
-                        | "by"
-                        | "as"
-                        | "is"
-                        | "in"
-                        | "like"
-                        | "between"
-                        | "limit"
-                ),
-                Some(token) if token.kind == TokenKind::Symbol => {
-                    matches!(
+            // by/like/glob/regexp/match/escape are themselves valid
+            // column names (THEN by END closes the CASE), so they put
+            // end in operand position only in their operator form,
+            // decided by the token before them:
+            // ORDER/GROUP/PARTITION/INDEXED BY end, <operand> [NOT]
+            // LIKE/GLOB/REGEXP/MATCH end, <pattern> ESCAPE end. THEN
+            // NOT like END still closes (NOT's operand is like).
+            let prev_prev = if i < 2 { None } else { Some(&tokens[i - 2]) };
+            let operand_end = |token: Option<&Token>| match token {
+                Some(token) => match token.kind {
+                    TokenKind::Literal | TokenKind::Param => true,
+                    TokenKind::Symbol => token.text == ")",
+                    TokenKind::Word => !matches!(
                         token.text.as_str(),
-                        "(" | ","
-                            | "="
-                            | "<"
-                            | ">"
-                            | "+"
-                            | "-"
-                            | "*"
-                            | "/"
-                            | "%"
-                            | "&"
-                            | "|"
-                            | "!"
-                            | "~"
-                    )
-                }
+                        "then"
+                            | "else"
+                            | "when"
+                            | "case"
+                            | "select"
+                            | "where"
+                            | "and"
+                            | "or"
+                            | "not"
+                            | "on"
+                            | "having"
+                            | "distinct"
+                            | "as"
+                            | "is"
+                            | "in"
+                            | "between"
+                            | "limit"
+                            | "from"
+                            | "into"
+                    ),
+                },
+                None => false,
+            };
+            let operator_form = match prev {
+                Some(token) if token.kind == TokenKind::Word => match token.text.as_str() {
+                    "by" => {
+                        matches!(
+                            prev_prev.map(|t| t.text.as_str()),
+                            Some("order" | "group" | "partition" | "indexed")
+                        ) && prev_prev.is_some_and(|t| t.kind == TokenKind::Word)
+                    }
+                    "like" | "glob" | "regexp" | "match" => {
+                        operand_end(prev_prev)
+                            || (prev_prev
+                                .is_some_and(|t| t.kind == TokenKind::Word && t.text == "not")
+                                && operand_end(if i < 3 { None } else { Some(&tokens[i - 3]) }))
+                    }
+                    "escape" => operand_end(prev_prev),
+                    _ => false,
+                },
                 _ => false,
             };
+            let operand_position = operator_form
+                || match prev {
+                    Some(token) if token.kind == TokenKind::Word => matches!(
+                        token.text.as_str(),
+                        "then"
+                            | "else"
+                            | "when"
+                            | "case"
+                            | "select"
+                            | "where"
+                            | "and"
+                            | "or"
+                            | "not"
+                            | "on"
+                            | "having"
+                            | "distinct"
+                            | "as"
+                            | "is"
+                            | "in"
+                            | "between"
+                            | "limit"
+                            | "from"
+                            | "into"
+                    ),
+                    Some(token) if token.kind == TokenKind::Symbol => {
+                        matches!(
+                            token.text.as_str(),
+                            "(" | ","
+                                | "="
+                                | "<"
+                                | ">"
+                                | "+"
+                                | "-"
+                                | "*"
+                                | "/"
+                                | "%"
+                                | "&"
+                                | "|"
+                                | "!"
+                                | "~"
+                        )
+                    }
+                    _ => false,
+                };
             if operand_position {
                 continue;
             }
@@ -1033,10 +1093,15 @@ fn validate_params(params: &[SqlValue], scan: &Scan) -> Result<()> {
     Ok(())
 }
 
-/// Skip whitespace and `--` / `/* */` comments starting at `pos`.
-/// An unterminated block comment consumes the rest of the input.
+/// Skip whitespace, BOMs and `--` / `/* */` comments starting at
+/// `pos`. An unterminated block comment consumes the rest of the
+/// input.
 fn skip_trivia(bytes: &[u8], mut pos: usize, semicolons: bool) -> usize {
     loop {
+        if bytes[pos..].starts_with(&[0xEF, 0xBB, 0xBF]) {
+            pos += 3;
+            continue;
+        }
         match bytes.get(pos) {
             Some(b) if is_sqlite_whitespace(*b) => pos += 1,
             Some(b';') if semicolons => pos += 1,

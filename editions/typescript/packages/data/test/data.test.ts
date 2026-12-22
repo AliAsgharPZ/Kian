@@ -744,3 +744,111 @@ test("data 25. Amendment 2: BOM, whitespace set, non-ASCII idents/params", () =>
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("data 26. Amendment 3: BOM at any token, $-params, by/like columns", () => {
+  const db = mem();
+  db.execute("CREATE TABLE t (v INTEGER)");
+  // BOM is skipped at the start of any token, not only at offset 0:
+  // tx-control stays rejected, the DML verb/changes are seen, and a
+  // trailing BOM after the semicolon is trivia, not a 2nd statement.
+  for (const sql of [
+    " \uFEFFBEGIN",
+    "\uFEFF\uFEFFBEGIN",
+    "/*x*/\uFEFFBEGIN",
+    "--x\n\uFEFFBEGIN",
+    " \uFEFFCOMMIT",
+  ]) {
+    const err = errOf(() => db.execute(sql));
+    assert.equal(err.code, "data.invalid", JSON.stringify(sql));
+    assert.match(err.message, /Transaction control/);
+  }
+  assert.equal(db.execute(" \uFEFFINSERT INTO t VALUES (1)").changes, 1);
+  assert.equal(db.execute("\uFEFF\uFEFFINSERT INTO t VALUES (2)").changes, 1);
+  assert.equal(db.queryOne("SELECT \uFEFF3 AS v")?.v, 3);
+  assert.equal(db.queryOne("SELECT 4 AS v;\uFEFF")?.v, 4);
+  // $-start named params are parameters too: data.invalid, never NULL.
+  for (const sql of [
+    "SELECT $$",
+    "SELECT @$",
+    "SELECT :$",
+    "SELECT @$$",
+    "SELECT :$$",
+    "SELECT $$$",
+  ]) {
+    const err = errOf(() => db.query(sql));
+    assert.equal(err.code, "data.invalid", sql);
+    assert.match(err.message, /Named parameters/);
+    assert.deepEqual(err.details, { expected: "0", actual: "0" }, sql);
+  }
+  // by/like/glob/regexp/match are valid column names: THEN by END
+  // closes the CASE (the statement after it must not be swallowed),
+  // while ORDER/GROUP/PARTITION BY end and <operand> [NOT] LIKE/GLOB
+  // end / <pattern> ESCAPE end keep end as the operand.
+  db.execute("CREATE TABLE src (x INTEGER)");
+  db.execute("CREATE TABLE log (v INTEGER)");
+  db.execute(
+    'CREATE TABLE vals ("by" INTEGER, "like" INTEGER, "glob" INTEGER, ' +
+      '"regexp" INTEGER, "match" INTEGER, "end" INTEGER)',
+  );
+  db.execute("INSERT INTO vals VALUES (11, 22, 33, 44, 55, 6)");
+  db.execute(
+    "CREATE TRIGGER trg_a3 AFTER INSERT ON src BEGIN " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN like END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN glob END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN regexp END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN match END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN NOT like END FROM vals; " +
+      "INSERT INTO log(v) SELECT end FROM vals ORDER BY end; " +
+      "INSERT INTO log(v) SELECT end FROM vals GROUP BY end; " +
+      "INSERT INTO log(v) SELECT row_number() OVER (PARTITION BY end) FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN by LIKE end THEN 1 ELSE 2 END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN by NOT LIKE end THEN 3 ELSE 4 END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN by GLOB end THEN 5 ELSE 6 END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN by LIKE like ESCAPE end THEN 7 ELSE 8 END FROM vals; " +
+      "INSERT INTO log(v) VALUES (99); END",
+  );
+  db.execute("INSERT INTO src VALUES (1)");
+  assert.deepEqual(
+    db.query("SELECT v FROM log ORDER BY rowid").map((r) => r.v),
+    [11, 22, 33, 44, 55, 0, 6, 6, 1, 2, 3, 6, 8, 99],
+  );
+  // A table named end inside a trigger body: FROM end / INTO end.
+  db.execute("CREATE TABLE src2 (x INTEGER)");
+  db.execute('CREATE TABLE "end" (x INTEGER)');
+  db.execute('INSERT INTO "end" VALUES (70)');
+  db.execute(
+    "CREATE TRIGGER trg_a3b AFTER INSERT ON src2 BEGIN " +
+      "INSERT INTO log(v) SELECT x FROM end; " +
+      "INSERT INTO end VALUES (77); " +
+      "INSERT INTO log(v) VALUES (100); END",
+  );
+  db.execute("INSERT INTO src2 VALUES (1)");
+  assert.deepEqual(
+    db.query("SELECT v FROM log ORDER BY rowid").map((r) => r.v).slice(-2),
+    [70, 100],
+  );
+  assert.deepEqual(
+    db.query('SELECT x FROM "end" ORDER BY rowid').map((r) => r.x),
+    [70, 77],
+  );
+  db.close();
+  // INDEXED BY end (index named end) inside a trigger body.
+  const db2 = mem();
+  db2.execute("CREATE TABLE src (x INTEGER)");
+  db2.execute("CREATE TABLE log (v INTEGER)");
+  db2.execute('CREATE TABLE vals ("by" INTEGER, "end" INTEGER)');
+  db2.execute("INSERT INTO vals VALUES (11, 66)");
+  db2.execute('CREATE INDEX "end" ON vals ("by")');
+  db2.execute(
+    "CREATE TRIGGER trg_a3c AFTER INSERT ON src BEGIN " +
+      "INSERT INTO log(v) SELECT end FROM vals INDEXED BY end; " +
+      "INSERT INTO log(v) VALUES (5); END",
+  );
+  db2.execute("INSERT INTO src VALUES (1)");
+  assert.deepEqual(
+    db2.query("SELECT v FROM log ORDER BY rowid").map((r) => r.v),
+    [66, 5],
+  );
+  db2.close();
+});

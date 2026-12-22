@@ -1280,3 +1280,184 @@ fn amendment2_bom_whitespace_non_ascii_idents_params() {
     unicode.close().expect("close unicode");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn amendment3_bom_any_token_dollar_params_by_like_columns() {
+    let db = memory(2);
+    db.execute("CREATE TABLE t (v INTEGER)", &[]).expect("t");
+    // BOM is skipped at the start of any token, not only at offset 0:
+    // tx-control stays rejected, the DML verb/changes are seen, and a
+    // trailing BOM after the semicolon is trivia, not a 2nd statement.
+    for sql in [
+        " \u{FEFF}BEGIN",
+        "\u{FEFF}\u{FEFF}BEGIN",
+        "/*x*/\u{FEFF}BEGIN",
+        "--x\n\u{FEFF}BEGIN",
+        " \u{FEFF}COMMIT",
+    ] {
+        let error = err(db.execute(sql, &[]));
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{sql:?}");
+        assert!(error.message.contains("Transaction control"), "{sql:?}");
+    }
+    assert_eq!(
+        db.execute(" \u{FEFF}INSERT INTO t VALUES (1)", &[])
+            .expect("bom insert")
+            .changes,
+        1
+    );
+    assert_eq!(
+        db.execute("\u{FEFF}\u{FEFF}INSERT INTO t VALUES (2)", &[])
+            .expect("double bom insert")
+            .changes,
+        1
+    );
+    assert_eq!(
+        db.query_one("SELECT \u{FEFF}3 AS v", &[])
+            .expect("bom select")
+            .expect("row")
+            .get("v"),
+        Some(&SqlValue::Integer(3))
+    );
+    assert_eq!(
+        db.query_one("SELECT 4 AS v;\u{FEFF}", &[])
+            .expect("trailing bom")
+            .expect("row")
+            .get("v"),
+        Some(&SqlValue::Integer(4))
+    );
+    // $-start named params are parameters too: data.invalid, never NULL.
+    for sql in [
+        "SELECT $$",
+        "SELECT @$",
+        "SELECT :$",
+        "SELECT @$$",
+        "SELECT :$$",
+        "SELECT $$$",
+    ] {
+        let error = err(db.query(sql, &[]));
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{sql}");
+        assert!(error.message.contains("Named parameters"), "{sql}");
+        assert_eq!(error.detail("expected"), Some("0"), "{sql}");
+        assert_eq!(error.detail("actual"), Some("0"), "{sql}");
+    }
+    // by/like/glob/regexp/match are valid column names: THEN by END
+    // closes the CASE (the statement after it must not be swallowed),
+    // while ORDER/GROUP/PARTITION BY end and <operand> [NOT] LIKE/GLOB
+    // end / <pattern> ESCAPE end keep end as the operand.
+    db.execute("CREATE TABLE src (x INTEGER)", &[])
+        .expect("src");
+    db.execute("CREATE TABLE log (v INTEGER)", &[])
+        .expect("log");
+    db.execute(
+        "CREATE TABLE vals (\"by\" INTEGER, \"like\" INTEGER, \"glob\" INTEGER, \
+         \"regexp\" INTEGER, \"match\" INTEGER, \"end\" INTEGER)",
+        &[],
+    )
+    .expect("vals");
+    db.execute("INSERT INTO vals VALUES (11, 22, 33, 44, 55, 6)", &[])
+        .expect("vals row");
+    db.execute(
+        "CREATE TRIGGER trg_a3 AFTER INSERT ON src BEGIN \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN like END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN glob END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN regexp END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN match END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN NOT like END FROM vals; \
+         INSERT INTO log(v) SELECT end FROM vals ORDER BY end; \
+         INSERT INTO log(v) SELECT end FROM vals GROUP BY end; \
+         INSERT INTO log(v) SELECT row_number() OVER (PARTITION BY end) FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN by LIKE end THEN 1 ELSE 2 END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN by NOT LIKE end THEN 3 ELSE 4 END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN by GLOB end THEN 5 ELSE 6 END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN by LIKE like ESCAPE end THEN 7 ELSE 8 END FROM vals; \
+         INSERT INTO log(v) VALUES (99); END",
+        &[],
+    )
+    .expect("trg_a3");
+    db.execute("INSERT INTO src VALUES (1)", &[])
+        .expect("src 1");
+    let logged: Vec<Option<SqlValue>> = db
+        .query("SELECT v FROM log ORDER BY rowid", &[])
+        .expect("log rows")
+        .iter()
+        .map(|row| row.get("v").cloned())
+        .collect();
+    assert_eq!(
+        logged,
+        [11, 22, 33, 44, 55, 0, 6, 6, 1, 2, 3, 6, 8, 99]
+            .iter()
+            .map(|v| Some(SqlValue::Integer(*v)))
+            .collect::<Vec<_>>()
+    );
+    // A table named end inside a trigger body: FROM end / INTO end.
+    db.execute("CREATE TABLE src2 (x INTEGER)", &[])
+        .expect("src2");
+    db.execute("CREATE TABLE \"end\" (x INTEGER)", &[])
+        .expect("end table");
+    db.execute("INSERT INTO \"end\" VALUES (70)", &[])
+        .expect("end 70");
+    db.execute(
+        "CREATE TRIGGER trg_a3b AFTER INSERT ON src2 BEGIN \
+         INSERT INTO log(v) SELECT x FROM end; \
+         INSERT INTO end VALUES (77); \
+         INSERT INTO log(v) VALUES (100); END",
+        &[],
+    )
+    .expect("trg_a3b");
+    db.execute("INSERT INTO src2 VALUES (1)", &[])
+        .expect("src2 1");
+    let logged: Vec<Option<SqlValue>> = db
+        .query("SELECT v FROM log ORDER BY rowid", &[])
+        .expect("log rows")
+        .iter()
+        .map(|row| row.get("v").cloned())
+        .collect();
+    assert_eq!(
+        logged[logged.len() - 2..],
+        [Some(SqlValue::Integer(70)), Some(SqlValue::Integer(100))]
+    );
+    let ends: Vec<Option<SqlValue>> = db
+        .query("SELECT x FROM \"end\" ORDER BY rowid", &[])
+        .expect("end rows")
+        .iter()
+        .map(|row| row.get("x").cloned())
+        .collect();
+    assert_eq!(
+        ends,
+        vec![Some(SqlValue::Integer(70)), Some(SqlValue::Integer(77))]
+    );
+    db.close().expect("close");
+    // INDEXED BY end (index named end) inside a trigger body.
+    let db2 = memory(2);
+    db2.execute("CREATE TABLE src (x INTEGER)", &[])
+        .expect("src");
+    db2.execute("CREATE TABLE log (v INTEGER)", &[])
+        .expect("log");
+    db2.execute("CREATE TABLE vals (\"by\" INTEGER, \"end\" INTEGER)", &[])
+        .expect("vals");
+    db2.execute("INSERT INTO vals VALUES (11, 66)", &[])
+        .expect("vals row");
+    db2.execute("CREATE INDEX \"end\" ON vals (\"by\")", &[])
+        .expect("index end");
+    db2.execute(
+        "CREATE TRIGGER trg_a3c AFTER INSERT ON src BEGIN \
+         INSERT INTO log(v) SELECT end FROM vals INDEXED BY end; \
+         INSERT INTO log(v) VALUES (5); END",
+        &[],
+    )
+    .expect("trg_a3c");
+    db2.execute("INSERT INTO src VALUES (1)", &[])
+        .expect("src 1");
+    let logged: Vec<Option<SqlValue>> = db2
+        .query("SELECT v FROM log ORDER BY rowid", &[])
+        .expect("log rows")
+        .iter()
+        .map(|row| row.get("v").cloned())
+        .collect();
+    assert_eq!(
+        logged,
+        vec![Some(SqlValue::Integer(66)), Some(SqlValue::Integer(5))]
+    );
+    db2.close().expect("close db2");
+}
