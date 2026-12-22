@@ -36,6 +36,12 @@ fn problem_1_status_mapping_is_complete_for_every_code() {
         (ErrorCode::CapabilityUnsupported, 501),
         (ErrorCode::CapabilityDuplicate, 500),
         (ErrorCode::CapabilityInvalid, 500),
+        (ErrorCode::DataInvalid, 500),
+        (ErrorCode::DataOpenFailed, 500),
+        (ErrorCode::DataQueryFailed, 500),
+        (ErrorCode::DataConstraint, 409),
+        (ErrorCode::DataClosed, 503),
+        (ErrorCode::DataPoolExhausted, 503),
     ];
     for (code, status) in expected {
         assert_eq!(error_status(code), status, "{}", code.as_str());

@@ -16,6 +16,21 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slice 7 — data layer I: SQL executor (2026-12-22).**
+New package `packages/data` (`@kian/data`, zero npm dependencies, built on
+`node:sqlite`): raw SQL stays visible and verbatim, connection pool
+(`openDatabase({path, poolSize, busyTimeoutMs})`, `:memory:` shared across
+the pool, file databases in WAL with foreign keys on), `query`/`queryOne`/
+`execute` with bare `?` parameters only (named/numbered rejected, count
+checked), exactly one statement per call (CREATE TRIGGER counts as one),
+transaction-control SQL rejected in favor of `transaction(fn)` (commit on
+return, rollback on throw, async fn rejected; nesting = savepoints; pool
+exhaustion is `data.pool_exhausted`, never a deadlock). Structured codes
+`data.invalid`/`data.open_failed`/`data.query_failed`/`data.constraint`
+(409)/`data.closed`/`data.pool_exhausted` in the complete status mapping;
+capabilities `data.sql` + `data.sqlite` via `registerDataCapabilities`.
+108 tests total (94 core + 14 data).
+
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `profile: "development" | "test" | "production"` (default development)
 with per-profile defaults (test: `warn`/1000 ms; production: `info`/

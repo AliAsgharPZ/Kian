@@ -16,6 +16,31 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slice 7 — data layer I: SQL executor (SQLite) (2026-12-22).**
+New crate `crates/kian-data`, zero external crates: FFI directly to the
+system `libsqlite3` (a host facility; `build.rs` locates it, including
+systems that ship only the versioned runtime library — override with
+`KIAN_SQLITE3_LIB_DIR`). `unsafe` is confined to this crate; `kian-core`
+keeps `#![forbid(unsafe_code)]`. `Database::open(path, PoolConfig)`
+(defaults pool 4, busy timeout 5000 ms; validated in order) opens the
+whole pool eagerly — `:memory:` is a private shared-cache in-memory
+database shared by the pool; every connection gets `foreign_keys=ON`
+and the busy timeout, file databases also WAL + `synchronous=NORMAL`.
+`query`/`query_one`/`execute` run exactly one raw statement (empty,
+multi-statement and transaction-control SQL are `data.invalid`), bare
+positional `?` parameters only (named `@name`/`:name`/`$name` and
+numbered `?NNN` are rejected, never silently NULL), values
+`Null|Integer(i64)|Real|Text|Blob`, duplicate columns last-wins in
+`Row::get`. `transaction(mode, f)` (default immediate) checks out one
+connection — commit on `Ok`, rollback on `Err`/panic — and nested
+`tx.transaction(f)` is a savepoint; re-entrant use with no free
+connection is `data.pool_exhausted`, never a deadlock. SQLite failures
+carry the verbatim message plus `details.sqliteCode` (extended code);
+constraints are `data.constraint` (409). `close()` is idempotent, use
+after close is `data.closed`, closing inside a transaction is
+`data.invalid`. `DATA_CAPABILITIES` = `data.sql`, `data.sqlite` via
+`register_data_capabilities`. 14 data tests, 104 tests total.
+
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `Profile::{Development,Test,Production}` (default development) with
 per-profile defaults (test: `warn`/1000 ms; production: `info`/10000 ms;

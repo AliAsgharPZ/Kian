@@ -1,0 +1,583 @@
+//! Slice 7 vectors (same list as the TypeScript edition): open/validation
+//! order, CRUD + all value types, parameter rules, statement shape,
+//! constraint/query errors, transactions/savepoints, pool exhaustion,
+//! :memory: sharing, file persistence + WAL, foreign keys, close,
+//! capability registration.
+
+use kian_core::{builtin_registry, ErrorCode, KianError};
+use kian_data::{
+    register_data_capabilities, Database, PoolConfig, SqlValue, TransactionMode, DATA_CAPABILITIES,
+};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn memory(pool_size: usize) -> Database {
+    Database::open(
+        ":memory:",
+        PoolConfig {
+            pool_size,
+            ..PoolConfig::default()
+        },
+    )
+    .expect("open :memory:")
+}
+
+fn text(value: &str) -> SqlValue {
+    SqlValue::Text(value.to_string())
+}
+
+fn err<T>(result: Result<T, KianError>) -> KianError {
+    result.err().expect("expected an error")
+}
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDb {
+    path: PathBuf,
+}
+
+impl TempDb {
+    fn new() -> TempDb {
+        let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "kian-data-test-{}-{}.db",
+            std::process::id(),
+            unique
+        ));
+        TempDb { path }
+    }
+
+    fn path_str(&self) -> &str {
+        self.path.to_str().expect("temp path is UTF-8")
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut path = self.path.clone().into_os_string();
+            path.push(suffix);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[test]
+fn open_validation_order_and_bounds() {
+    // Path is validated before pool size, pool size before busy timeout.
+    let error = err(Database::open(
+        "",
+        PoolConfig {
+            pool_size: 0,
+            busy_timeout_ms: -1,
+        },
+    ));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.detail("key"), Some("path"));
+
+    let error = err(Database::open("a\0b", PoolConfig::default()));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.detail("key"), Some("path"));
+
+    for pool_size in [0, 65] {
+        let error = err(Database::open(
+            ":memory:",
+            PoolConfig {
+                pool_size,
+                busy_timeout_ms: -1,
+            },
+        ));
+        assert_eq!(error.code, ErrorCode::DataInvalid);
+        assert_eq!(error.detail("key"), Some("poolSize"));
+    }
+    for busy_timeout_ms in [-1, 2_147_483_648] {
+        let error = err(Database::open(
+            ":memory:",
+            PoolConfig {
+                pool_size: 1,
+                busy_timeout_ms,
+            },
+        ));
+        assert_eq!(error.code, ErrorCode::DataInvalid);
+        assert_eq!(error.detail("key"), Some("busyTimeoutMs"));
+    }
+    // Bounds are inclusive.
+    Database::open(
+        ":memory:",
+        PoolConfig {
+            pool_size: 1,
+            busy_timeout_ms: 0,
+        },
+    )
+    .expect("lower bounds")
+    .close()
+    .expect("close");
+    Database::open(
+        ":memory:",
+        PoolConfig {
+            pool_size: 64,
+            busy_timeout_ms: 2_147_483_647,
+        },
+    )
+    .expect("upper bounds")
+    .close()
+    .expect("close");
+    assert_eq!(PoolConfig::default().pool_size, 4);
+    assert_eq!(PoolConfig::default().busy_timeout_ms, 5000);
+}
+
+#[test]
+fn open_failure_is_data_open_failed() {
+    let error = err(Database::open(
+        "/nonexistent-kian-dir-xyz/db.sqlite",
+        PoolConfig::default(),
+    ));
+    assert_eq!(error.code, ErrorCode::DataOpenFailed);
+    assert!(error.detail("sqliteCode").is_some());
+}
+
+#[test]
+fn crud_and_all_value_types_round_trip() {
+    let db = memory(2);
+    db.execute(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, i INTEGER, r REAL, s TEXT, b BLOB, n TEXT)",
+        &[],
+    )
+    .expect("create");
+    let big: i64 = 9_007_199_254_740_993; // 2^53 + 1
+    let inserted = db
+        .execute(
+            "INSERT INTO t (i, r, s, b, n) VALUES (?, ?, ?, ?, ?)",
+            &[
+                SqlValue::Integer(big),
+                SqlValue::Real(1.5),
+                text("سلام 🌍"),
+                SqlValue::Blob(vec![0, 1, 255]),
+                SqlValue::Null,
+            ],
+        )
+        .expect("insert");
+    assert_eq!(inserted.changes, 1);
+    assert_eq!(inserted.last_insert_rowid, 1);
+
+    // Empty text and empty blob stay distinct from NULL.
+    db.execute(
+        "INSERT INTO t (i, r, s, b, n) VALUES (?, ?, ?, ?, ?)",
+        &[
+            SqlValue::Integer(-42),
+            SqlValue::Real(-0.25),
+            text(""),
+            SqlValue::Blob(Vec::new()),
+            text("x"),
+        ],
+    )
+    .expect("insert empty values");
+
+    let rows = db
+        .query("SELECT id, i, r, s, b, n FROM t ORDER BY id", &[])
+        .expect("select");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get("i"), Some(&SqlValue::Integer(big)));
+    assert_eq!(rows[0].get("r"), Some(&SqlValue::Real(1.5)));
+    assert_eq!(rows[0].get("s"), Some(&text("سلام 🌍")));
+    assert_eq!(rows[0].get("b"), Some(&SqlValue::Blob(vec![0, 1, 255])));
+    assert_eq!(rows[0].get("n"), Some(&SqlValue::Null));
+    assert_eq!(rows[1].get("s"), Some(&text("")));
+    assert_eq!(rows[1].get("b"), Some(&SqlValue::Blob(Vec::new())));
+    assert_eq!(rows[0].get("missing"), None);
+
+    let one = db
+        .query_one("SELECT s FROM t WHERE id = ?", &[SqlValue::Integer(2)])
+        .expect("query_one")
+        .expect("row exists");
+    assert_eq!(one.get("s"), Some(&text("")));
+    assert_eq!(
+        db.query_one("SELECT s FROM t WHERE id = ?", &[SqlValue::Integer(99)])
+            .expect("query_one empty"),
+        None
+    );
+
+    // Duplicate column names: get returns the last.
+    let dup = db
+        .query_one("SELECT 1 AS x, 2 AS x", &[])
+        .expect("dup")
+        .expect("row");
+    assert_eq!(dup.len(), 2);
+    assert_eq!(dup.get("x"), Some(&SqlValue::Integer(2)));
+
+    // query on a writing statement runs it and returns its rows;
+    // execute on a SELECT runs it with changes = 0.
+    let returned = db
+        .query(
+            "INSERT INTO t (s) VALUES (?) RETURNING id, s",
+            &[text("via query")],
+        )
+        .expect("insert returning");
+    assert_eq!(returned[0].get("s"), Some(&text("via query")));
+    let selected = db.execute("SELECT * FROM t", &[]).expect("execute select");
+    assert_eq!(selected.changes, 0);
+
+    let updated = db
+        .execute(
+            "UPDATE t SET s = ? WHERE id = ?",
+            &[text("changed"), SqlValue::Integer(1)],
+        )
+        .expect("update");
+    assert_eq!(updated.changes, 1);
+    let deleted = db
+        .execute("DELETE FROM t WHERE id = ?", &[SqlValue::Integer(1)])
+        .expect("delete");
+    assert_eq!(deleted.changes, 1);
+}
+
+#[test]
+fn parameter_count_and_named_parameters() {
+    let db = memory(1);
+    let error = err(db.query("SELECT ?, ?", &[SqlValue::Integer(1)]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.detail("expected"), Some("2"));
+    assert_eq!(error.detail("actual"), Some("1"));
+
+    let error = err(db.query("SELECT ?", &[SqlValue::Integer(1), SqlValue::Integer(2)]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.detail("expected"), Some("1"));
+    assert_eq!(error.detail("actual"), Some("2"));
+
+    // Named and numbered parameters are rejected, never silently NULL,
+    // whatever the parameter count.
+    for sql in [
+        "SELECT :a",
+        "SELECT @a",
+        "SELECT $a",
+        "SELECT ?1",
+        "SELECT ?2",
+    ] {
+        for params in [&[][..], &[SqlValue::Integer(1)][..]] {
+            let error = err(db.query(sql, params));
+            assert_eq!(error.code, ErrorCode::DataInvalid, "{sql}");
+        }
+    }
+    // ...but parameter-looking text inside strings/comments/identifiers
+    // is not a parameter.
+    let row = db
+        .query_one("SELECT ':a ?1 @x' AS s /* :b ?2 */ -- $c\n", &[])
+        .expect("literal params")
+        .expect("row");
+    assert_eq!(row.get("s"), Some(&text(":a ?1 @x")));
+    let row = db
+        .query_one("SELECT 7 AS \"?1\"", &[])
+        .expect("quoted identifier")
+        .expect("row");
+    assert_eq!(row.get("?1"), Some(&SqlValue::Integer(7)));
+
+    // Non-finite reals cannot bind.
+    for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let error = err(db.query("SELECT ?", &[SqlValue::Real(value)]));
+        assert_eq!(error.code, ErrorCode::DataInvalid);
+    }
+}
+
+#[test]
+fn statement_shape_rules() {
+    let db = memory(1);
+    for sql in ["", "   ", "-- only a comment", "/* only */", ";", " ; ; "] {
+        let error = err(db.query(sql, &[]));
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{sql:?}");
+    }
+    for sql in [
+        "SELECT 1; SELECT 2",
+        "SELECT 1; -- comment\nSELECT 2",
+        "CREATE TABLE a (x); CREATE TABLE b (y)",
+    ] {
+        let error = err(db.execute(sql, &[]));
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{sql:?}");
+    }
+    // Trailing semicolons and comments are fine.
+    db.query("SELECT 1; -- done\n", &[]).expect("trailing");
+    db.query("SELECT 1 /* done */ ; ;", &[])
+        .expect("trailing 2");
+
+    // Transaction control as the statement is rejected (first keyword,
+    // case-insensitive, after leading whitespace/comments).
+    for sql in [
+        "BEGIN",
+        "begin immediate",
+        "COMMIT",
+        "END",
+        "ROLLBACK",
+        "SAVEPOINT x",
+        "RELEASE x",
+        "  -- lead\n/* x */ BeGiN",
+    ] {
+        let error = err(db.execute(sql, &[]));
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{sql:?}");
+    }
+
+    // A CREATE TRIGGER body (BEGIN...END) is one statement.
+    db.execute("CREATE TABLE src (x INTEGER)", &[])
+        .expect("src");
+    db.execute("CREATE TABLE log (x INTEGER)", &[])
+        .expect("log");
+    db.execute(
+        "CREATE TRIGGER trg AFTER INSERT ON src BEGIN \
+         INSERT INTO log VALUES (NEW.x); INSERT INTO log VALUES (NEW.x + 1); END",
+        &[],
+    )
+    .expect("trigger");
+    db.execute("INSERT INTO src VALUES (?)", &[SqlValue::Integer(10)])
+        .expect("insert src");
+    let rows = db.query("SELECT x FROM log ORDER BY x", &[]).expect("log");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].get("x"), Some(&SqlValue::Integer(11)));
+}
+
+#[test]
+fn constraint_and_query_failed_errors() {
+    let db = memory(1);
+    db.execute(
+        "CREATE TABLE u (id INTEGER PRIMARY KEY, name TEXT UNIQUE)",
+        &[],
+    )
+    .expect("create");
+    db.execute("INSERT INTO u (name) VALUES (?)", &[text("a")])
+        .expect("insert");
+    let error = err(db.execute("INSERT INTO u (name) VALUES (?)", &[text("a")]));
+    assert_eq!(error.code, ErrorCode::DataConstraint);
+    // SQLITE_CONSTRAINT_UNIQUE extended code, SQLite's message verbatim.
+    assert_eq!(error.detail("sqliteCode"), Some("2067"));
+    assert!(
+        error.message.contains("UNIQUE constraint failed"),
+        "{}",
+        error.message
+    );
+
+    let error = err(db.query("SELECT * FROM no_such_table", &[]));
+    assert_eq!(error.code, ErrorCode::DataQueryFailed);
+    assert_eq!(error.detail("sqliteCode"), Some("1"));
+    assert_eq!(error.message, "no such table: no_such_table");
+
+    let error = err(db.query("SELEC 1", &[]));
+    assert_eq!(error.code, ErrorCode::DataQueryFailed);
+    assert!(error.detail("sqliteCode").is_some());
+}
+
+#[test]
+fn foreign_keys_are_enforced() {
+    let db = memory(2);
+    let row = db
+        .query_one("PRAGMA foreign_keys", &[])
+        .expect("pragma")
+        .expect("row");
+    assert_eq!(row.columns()[0].1, SqlValue::Integer(1));
+    let row = db
+        .query_one("PRAGMA busy_timeout", &[])
+        .expect("pragma")
+        .expect("row");
+    assert_eq!(row.columns()[0].1, SqlValue::Integer(5000));
+
+    db.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)", &[])
+        .expect("parent");
+    db.execute(
+        "CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))",
+        &[],
+    )
+    .expect("child");
+    let error = err(db.execute(
+        "INSERT INTO child (parent_id) VALUES (?)",
+        &[SqlValue::Integer(404)],
+    ));
+    assert_eq!(error.code, ErrorCode::DataConstraint);
+    assert_eq!(error.detail("sqliteCode"), Some("787")); // CONSTRAINT_FOREIGNKEY
+}
+
+#[test]
+fn transaction_commit_rollback_and_modes() {
+    let db = memory(2);
+    db.execute("CREATE TABLE t (x INTEGER)", &[])
+        .expect("create");
+
+    let value = db
+        .transaction(TransactionMode::Immediate, |tx| {
+            tx.execute("INSERT INTO t VALUES (?)", &[SqlValue::Integer(1)])?;
+            Ok(42)
+        })
+        .expect("commit");
+    assert_eq!(value, 42);
+
+    let error = err(db.transaction(TransactionMode::Deferred, |tx| {
+        tx.execute("INSERT INTO t VALUES (?)", &[SqlValue::Integer(2)])?;
+        Err::<(), _>(KianError::new(ErrorCode::HandlerError, "boom"))
+    }));
+    assert_eq!(error.code, ErrorCode::HandlerError);
+    assert_eq!(error.message, "boom");
+
+    db.transaction(TransactionMode::Exclusive, |tx| {
+        tx.execute("INSERT INTO t VALUES (?)", &[SqlValue::Integer(3)])?;
+        Ok(())
+    })
+    .expect("exclusive commit");
+    assert_eq!(TransactionMode::default(), TransactionMode::Immediate);
+
+    let rows = db.query("SELECT x FROM t ORDER BY x", &[]).expect("select");
+    let values: Vec<_> = rows.iter().map(|row| row.get("x").cloned()).collect();
+    assert_eq!(
+        values,
+        vec![Some(SqlValue::Integer(1)), Some(SqlValue::Integer(3))]
+    );
+}
+
+#[test]
+fn nested_transaction_is_a_savepoint() {
+    let db = memory(1);
+    db.execute("CREATE TABLE t (x INTEGER)", &[])
+        .expect("create");
+    db.transaction(TransactionMode::Immediate, |tx| {
+        tx.execute("INSERT INTO t VALUES (1)", &[])?;
+        // Inner failure rolls back to the savepoint only; outer continues.
+        let inner = tx.transaction(|inner| {
+            inner.execute("INSERT INTO t VALUES (2)", &[])?;
+            Err::<(), _>(KianError::new(ErrorCode::HandlerError, "inner boom"))
+        });
+        assert_eq!(err(inner).message, "inner boom");
+        tx.transaction(|inner| {
+            inner.execute("INSERT INTO t VALUES (3)", &[])?;
+            inner.transaction(|innermost| {
+                innermost.execute("INSERT INTO t VALUES (4)", &[])?;
+                Ok(())
+            })
+        })?;
+        tx.execute("INSERT INTO t VALUES (5)", &[])?;
+        Ok(())
+    })
+    .expect("outer commit");
+
+    // Inner success inside an outer rollback is rolled back too.
+    let _ = db.transaction(TransactionMode::Immediate, |tx| {
+        tx.transaction(|inner| {
+            inner.execute("INSERT INTO t VALUES (6)", &[])?;
+            Ok(())
+        })?;
+        Err::<(), _>(KianError::new(ErrorCode::HandlerError, "outer boom"))
+    });
+
+    let rows = db.query("SELECT x FROM t ORDER BY x", &[]).expect("select");
+    let values: Vec<_> = rows.iter().map(|row| row.get("x").cloned()).collect();
+    assert_eq!(
+        values,
+        vec![
+            Some(SqlValue::Integer(1)),
+            Some(SqlValue::Integer(3)),
+            Some(SqlValue::Integer(4)),
+            Some(SqlValue::Integer(5)),
+        ]
+    );
+}
+
+#[test]
+fn pool_exhaustion_and_close_inside_transaction() {
+    let db = memory(1);
+    db.execute("CREATE TABLE t (x INTEGER)", &[])
+        .expect("create");
+    db.transaction(TransactionMode::Immediate, |tx| {
+        tx.execute("INSERT INTO t VALUES (1)", &[])?;
+        // Re-entrant transaction with the only connection checked out:
+        // pool exhausted, not a deadlock. Same for a plain query.
+        let error = err(db.transaction(TransactionMode::Immediate, |_| Ok(())));
+        assert_eq!(error.code, ErrorCode::DataPoolExhausted);
+        let error = err(db.query("SELECT x FROM t", &[]));
+        assert_eq!(error.code, ErrorCode::DataPoolExhausted);
+        // Closing from inside the transaction is invalid; pool stays open.
+        let error = err(db.close());
+        assert_eq!(error.code, ErrorCode::DataInvalid);
+        assert_eq!(error.message, "Cannot close database inside a transaction.");
+        Ok(())
+    })
+    .expect("outer transaction still commits");
+    assert!(!db.is_closed());
+    let rows = db.query("SELECT x FROM t", &[]).expect("select after");
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn memory_database_is_shared_across_the_pool_and_private() {
+    let db = memory(2);
+    db.execute("CREATE TABLE t (x INTEGER)", &[])
+        .expect("create");
+    db.execute("INSERT INTO t VALUES (7)", &[]).expect("insert");
+    db.transaction(TransactionMode::Immediate, |tx| {
+        // tx holds one connection; db.query uses the other one and sees
+        // the same in-memory database (shared cache), not a private one.
+        let via_tx = tx.query_one("SELECT x FROM t", &[])?.expect("row");
+        assert_eq!(via_tx.get("x"), Some(&SqlValue::Integer(7)));
+        let via_pool = db.query_one("SELECT x FROM t", &[])?.expect("row");
+        assert_eq!(via_pool.get("x"), Some(&SqlValue::Integer(7)));
+        Ok(())
+    })
+    .expect("transaction");
+
+    // A second :memory: Database is a different, empty database.
+    let other = memory(1);
+    let error = err(other.query("SELECT x FROM t", &[]));
+    assert_eq!(error.code, ErrorCode::DataQueryFailed);
+}
+
+#[test]
+fn file_database_persists_and_uses_wal() {
+    let temp = TempDb::new();
+    {
+        let db = Database::open(temp.path_str(), PoolConfig::default()).expect("open file");
+        let row = db
+            .query_one("PRAGMA journal_mode", &[])
+            .expect("pragma")
+            .expect("row");
+        assert_eq!(row.columns()[0].1, text("wal"));
+        let row = db
+            .query_one("PRAGMA synchronous", &[])
+            .expect("pragma")
+            .expect("row");
+        assert_eq!(row.columns()[0].1, SqlValue::Integer(1)); // NORMAL
+        db.execute("CREATE TABLE t (x TEXT)", &[]).expect("create");
+        db.execute("INSERT INTO t VALUES (?)", &[text("persisted")])
+            .expect("insert");
+        db.close().expect("close");
+    }
+    let db = Database::open(temp.path_str(), PoolConfig::default()).expect("reopen file");
+    let row = db
+        .query_one("SELECT x FROM t", &[])
+        .expect("select")
+        .expect("row");
+    assert_eq!(row.get("x"), Some(&text("persisted")));
+    db.close().expect("close");
+}
+
+#[test]
+fn close_is_idempotent_and_use_after_close_is_data_closed() {
+    let db = memory(2);
+    db.execute("CREATE TABLE t (x INTEGER)", &[])
+        .expect("create");
+    db.close().expect("first close");
+    db.close().expect("second close is fine");
+    assert!(db.is_closed());
+    assert_eq!(err(db.query("SELECT 1", &[])).code, ErrorCode::DataClosed);
+    assert_eq!(
+        err(db.execute("INSERT INTO t VALUES (1)", &[])).code,
+        ErrorCode::DataClosed
+    );
+    assert_eq!(
+        err(db.transaction(TransactionMode::Immediate, |_| Ok(()))).code,
+        ErrorCode::DataClosed
+    );
+}
+
+#[test]
+fn capability_registration() {
+    assert_eq!(DATA_CAPABILITIES, ["data.sql", "data.sqlite"]);
+    let mut registry = builtin_registry();
+    assert!(!registry.has("data.sql"));
+    register_data_capabilities(&mut registry).expect("register");
+    assert!(registry.has("data.sql"));
+    assert!(registry.has("data.sqlite"));
+    registry.require("data.sql").expect("require");
+    let error = err(register_data_capabilities(&mut registry));
+    assert_eq!(error.code, ErrorCode::CapabilityDuplicate);
+}

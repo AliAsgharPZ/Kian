@@ -15,7 +15,13 @@ export type ErrorCode =
   | "http.bind_failed"
   | "capability.unsupported"
   | "capability.duplicate"
-  | "capability.invalid";
+  | "capability.invalid"
+  | "data.invalid"
+  | "data.open_failed"
+  | "data.query_failed"
+  | "data.constraint"
+  | "data.closed"
+  | "data.pool_exhausted";
 
 export interface KianErrorOptions {
   cause?: unknown;

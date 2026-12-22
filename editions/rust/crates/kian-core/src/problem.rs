@@ -28,6 +28,12 @@ pub fn error_status(code: ErrorCode) -> u16 {
         ErrorCode::CapabilityUnsupported => 501,
         ErrorCode::CapabilityDuplicate => 500,
         ErrorCode::CapabilityInvalid => 500,
+        ErrorCode::DataInvalid => 500,
+        ErrorCode::DataOpenFailed => 500,
+        ErrorCode::DataQueryFailed => 500,
+        ErrorCode::DataConstraint => 409,
+        ErrorCode::DataClosed => 503,
+        ErrorCode::DataPoolExhausted => 503,
     }
 }
 

@@ -1,0 +1,9 @@
+[package]
+name = "kian-data"
+version = "0.0.1"
+edition = "2021"
+description = "Kian data layer (Rust edition), slice 7: synchronous SQL executor on SQLite via direct FFI to the system libsqlite3. Zero external crates."
+license = "Apache-2.0"
+
+[dependencies]
+kian-core = { path = "../kian-core" }

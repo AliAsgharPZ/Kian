@@ -27,6 +27,12 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   "capability.unsupported": 501,
   "capability.duplicate": 500,
   "capability.invalid": 500,
+  "data.invalid": 500,
+  "data.open_failed": 500,
+  "data.query_failed": 500,
+  "data.constraint": 409,
+  "data.closed": 503,
+  "data.pool_exhausted": 503,
 };
 
 export function errorStatus(code: ErrorCode): number {

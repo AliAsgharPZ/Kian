@@ -20,6 +20,12 @@ pub enum ErrorCode {
     CapabilityUnsupported,
     CapabilityDuplicate,
     CapabilityInvalid,
+    DataInvalid,
+    DataOpenFailed,
+    DataQueryFailed,
+    DataConstraint,
+    DataClosed,
+    DataPoolExhausted,
 }
 
 impl ErrorCode {
@@ -42,6 +48,12 @@ impl ErrorCode {
             ErrorCode::CapabilityUnsupported => "capability.unsupported",
             ErrorCode::CapabilityDuplicate => "capability.duplicate",
             ErrorCode::CapabilityInvalid => "capability.invalid",
+            ErrorCode::DataInvalid => "data.invalid",
+            ErrorCode::DataOpenFailed => "data.open_failed",
+            ErrorCode::DataQueryFailed => "data.query_failed",
+            ErrorCode::DataConstraint => "data.constraint",
+            ErrorCode::DataClosed => "data.closed",
+            ErrorCode::DataPoolExhausted => "data.pool_exhausted",
         }
     }
 }
