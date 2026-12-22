@@ -1100,3 +1100,183 @@ fn big_last_insert_rowid_pool_exhausted_message_remediation() {
         Some("Increase the pool size or finish the open transaction first.")
     );
 }
+
+#[test]
+fn amendment2_bom_whitespace_non_ascii_idents_params() {
+    let db = memory(2);
+    db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)", &[])
+        .expect("create t");
+    // Leading BOM is whitespace in the scanner (SQLite skips it too):
+    // tx-control is still rejected, DML verb/changes are seen.
+    for sql in ["\u{FEFF}BEGIN", "\u{FEFF}COMMIT", "\u{FEFF}ROLLBACK"] {
+        let error = err(db.execute(sql, &[]));
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{sql:?}");
+        assert!(error.message.contains("Transaction control"), "{sql:?}");
+    }
+    assert_eq!(
+        db.execute("\u{FEFF}INSERT INTO t (v) VALUES (1)", &[])
+            .expect("bom insert")
+            .changes,
+        1
+    );
+    // BOM before CREATE TRIGGER is one statement, not a false multi.
+    db.execute("CREATE TABLE src (x INTEGER)", &[])
+        .expect("src");
+    db.execute("CREATE TABLE log (v INTEGER)", &[])
+        .expect("log");
+    db.execute(
+        "\u{FEFF}CREATE TRIGGER trg_bom AFTER INSERT ON src BEGIN INSERT INTO log VALUES (NEW.x); END",
+        &[],
+    )
+    .expect("bom trigger");
+    db.execute("INSERT INTO src VALUES (3)", &[])
+        .expect("src 3");
+    assert_eq!(
+        db.query_one("SELECT v FROM log", &[])
+            .expect("log row")
+            .expect("row")
+            .get("v"),
+        Some(&SqlValue::Integer(3))
+    );
+    // SQLite whitespace only [space \t\n\f\r]: NBSP is an identifier
+    // character and VT is not whitespace, so neither reaches the
+    // tx-control guard; both are prepare-time syntax errors.
+    assert_eq!(
+        err(db.execute("\u{00A0}BEGIN", &[])).code,
+        ErrorCode::DataQueryFailed
+    );
+    assert_eq!(
+        err(db.execute("\u{000B}BEGIN", &[])).code,
+        ErrorCode::DataQueryFailed
+    );
+    // Non-ASCII CTE names tokenize as one identifier: verb is INSERT.
+    assert_eq!(
+        db.execute(
+            "WITH é AS (SELECT 2 AS v) INSERT INTO t (v) SELECT v FROM é",
+            &[]
+        )
+        .expect("cte é")
+        .changes,
+        1
+    );
+    assert_eq!(
+        db.execute(
+            "WITH aé AS (SELECT 3 AS v) INSERT INTO t (v) SELECT v FROM aé",
+            &[]
+        )
+        .expect("cte aé")
+        .changes,
+        1
+    );
+    // Digit-start and non-ASCII named params: data.invalid, never NULL.
+    for sql in [
+        "SELECT @1",
+        "SELECT :123",
+        "SELECT $1",
+        "SELECT @é",
+        "SELECT :é",
+        "SELECT $é1",
+    ] {
+        let error = err(db.query(sql, &[]));
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{sql}");
+        assert!(error.message.contains("Named parameters"), "{sql}");
+        assert_eq!(error.detail("expected"), Some("0"), "{sql}");
+        assert_eq!(error.detail("actual"), Some("0"), "{sql}");
+    }
+    let error = err(db.query("SELECT @1", &[SqlValue::Integer(1)]));
+    assert_eq!(error.detail("expected"), Some("0"));
+    assert_eq!(error.detail("actual"), Some("1"));
+    // REPLACE: changes = 0 but last_insert_rowid moves when the
+    // conflict physically deletes + re-inserts; VALUES: changes = 0.
+    // So `changes` is not a general "did anything change" measure.
+    db.execute(
+        "CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT UNIQUE)",
+        &[],
+    )
+    .expect("u");
+    let before = db
+        .execute("INSERT INTO u VALUES (1, 'a@x')", &[])
+        .expect("insert u");
+    let replaced = db
+        .execute("REPLACE INTO u VALUES (2, 'a@x')", &[])
+        .expect("replace");
+    assert_eq!(replaced.changes, 0);
+    assert_eq!(before.last_insert_rowid, 1);
+    assert_eq!(replaced.last_insert_rowid, 2);
+    assert_eq!(
+        db.query_one("SELECT id FROM u", &[])
+            .expect("u row")
+            .expect("row")
+            .get("id"),
+        Some(&SqlValue::Integer(2))
+    );
+    let values = db.execute("VALUES (1), (2)", &[]).expect("values");
+    assert_eq!(values.changes, 0);
+    assert_eq!(values.last_insert_rowid, replaced.last_insert_rowid);
+    // Bare column named end inside CASE in a trigger body is an
+    // identifier (THEN end ELSE / ELSE end), not a CASE closer.
+    db.execute("CREATE TABLE vals (\"end\" INTEGER)", &[])
+        .expect("vals");
+    db.execute("INSERT INTO vals VALUES (42)", &[]).expect("42");
+    db.execute(
+        "CREATE TRIGGER trg_end AFTER INSERT ON src BEGIN \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN end ELSE 0 END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x < 0 THEN 0 ELSE end END FROM vals; \
+         INSERT INTO log(v) VALUES (7); END",
+        &[],
+    )
+    .expect("trg_end");
+    db.execute("INSERT INTO src VALUES (1)", &[])
+        .expect("src 1");
+    let logged: Vec<SqlValue> = db
+        .query("SELECT v FROM log ORDER BY rowid", &[])
+        .expect("log rows")
+        .iter()
+        .map(|row| row.get("v").expect("v").clone())
+        .collect();
+    // trg_bom fires too (inserts NEW.x = 1).
+    assert_eq!(
+        logged,
+        vec![
+            SqlValue::Integer(3),
+            SqlValue::Integer(42),
+            SqlValue::Integer(42),
+            SqlValue::Integer(7),
+            SqlValue::Integer(1),
+        ]
+    );
+    db.close().expect("close");
+    // Unicode file path opens normally (byte-wise file: check).
+    let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "kian-data-unicode-{}-{}",
+        std::process::id(),
+        unique
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("ééé.db");
+    let unicode = Database::open(
+        path.to_str().expect("utf8 path"),
+        PoolConfig {
+            pool_size: 2,
+            ..PoolConfig::default()
+        },
+    )
+    .expect("open unicode path");
+    unicode
+        .execute("CREATE TABLE t (v INTEGER)", &[])
+        .expect("create");
+    unicode
+        .execute("INSERT INTO t VALUES (9)", &[])
+        .expect("insert");
+    assert_eq!(
+        unicode
+            .query_one("SELECT v FROM t", &[])
+            .expect("row")
+            .expect("row")
+            .get("v"),
+        Some(&SqlValue::Integer(9))
+    );
+    unicode.close().expect("close unicode");
+    let _ = std::fs::remove_dir_all(&dir);
+}

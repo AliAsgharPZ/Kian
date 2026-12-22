@@ -90,6 +90,27 @@ interface Scan {
   fault: ScanFault | undefined;
 }
 
+/** SQLite whitespace exactly: space, tab, LF, FF, CR. NBSP and VT are
+ * not whitespace (NBSP is an identifier character, VT a syntax error),
+ * and a BOM is whitespace only at the very start of the SQL, where
+ * SQLite itself skips it. Same set in the Rust edition. */
+function isSqliteWhitespace(c: string): boolean {
+  return c === " " || c === "\t" || c === "\n" || c === "\f" || c === "\r";
+}
+
+/** SQLite identifier characters (idChar): alphanumerics, `_`, `$`, and
+ * any character >= 0x80, so non-ASCII identifiers (é, aé) tokenize as
+ * one word in both editions. */
+function isIdStart(c: string): boolean {
+  return /[A-Za-z_]/.test(c) || c.charCodeAt(0) >= 0x80;
+}
+function isIdChar(c: string): boolean {
+  return /[A-Za-z0-9_$]/.test(c) || c.charCodeAt(0) >= 0x80;
+}
+function asciiLower(text: string): string {
+  return text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
 function tokenize(sql: string): {
   tokens: Token[];
   paramCount: number;
@@ -139,7 +160,7 @@ function tokenize(sql: string): {
       tokens.push({ kind: "literal", text: "" });
       continue;
     }
-    if (/\s/.test(c)) {
+    if (isSqliteWhitespace(c) || (i === 0 && c === "\uFEFF")) {
       i++;
       continue;
     }
@@ -155,17 +176,24 @@ function tokenize(sql: string): {
       tokens.push({ kind: "param", text: "?" });
       continue;
     }
-    if ((c === "@" || c === ":" || c === "$") && /[A-Za-z_]/.test(sql[i + 1] ?? "")) {
+    // Named parameters: SQLite accepts digit-start and non-ASCII names
+    // (@1, :123, $1, @é) and would silently bind NULL, so any @/:/$
+    // followed by an identifier character is the named fault.
+    if (
+      (c === "@" || c === ":" || c === "$") &&
+      sql[i + 1] !== undefined &&
+      (isIdChar(sql[i + 1] as string) && sql[i + 1] !== "$")
+    ) {
       noteFault({ kind: "named" });
       i++;
-      while (i < n && /[A-Za-z0-9_$]/.test(sql[i] as string)) i++;
+      while (i < n && isIdChar(sql[i] as string)) i++;
       tokens.push({ kind: "param", text: c });
       continue;
     }
-    if (/[A-Za-z_]/.test(c)) {
+    if (isIdStart(c)) {
       let j = i;
-      while (j < n && /[A-Za-z0-9_$]/.test(sql[j] as string)) j++;
-      tokens.push({ kind: "word", text: sql.slice(i, j).toLowerCase() });
+      while (j < n && isIdChar(sql[j] as string)) j++;
+      tokens.push({ kind: "word", text: asciiLower(sql.slice(i, j)) });
       i = j;
       continue;
     }
@@ -323,7 +351,11 @@ function scanSql(sql: unknown): Scan {
           }
           if (
             (ahead.kind === "symbol" && (ahead.text === "," || ahead.text === ";")) ||
-            (ahead.kind === "word" && (ahead.text === "from" || ahead.text === "end"))
+            (ahead.kind === "word" &&
+              (ahead.text === "from" ||
+                ahead.text === "end" ||
+                ahead.text === "else" ||
+                ahead.text === "then"))
           ) {
             break;
           }
@@ -335,6 +367,21 @@ function scanSql(sql: unknown): Scan {
       // END is followed only by ; or end of input, and a CASE's END
       // closes the innermost CASE.
       if (prev?.text === "." || next?.text === "=") continue;
+      // Operand position: THEN end ELSE ..., ELSE end END, WHEN end,
+      // SELECT end, x > end — a bare column named end, not a closer.
+      // A CASE/trigger closing END follows a complete expression.
+      if (
+        prev !== undefined &&
+        ((prev.kind === "word" &&
+          [
+            "then", "else", "when", "case", "select", "where", "and", "or",
+            "not", "on", "having", "distinct", "by", "as", "is", "in",
+            "like", "between", "limit",
+          ].includes(prev.text)) ||
+          (prev.kind === "symbol" && "(,=<>+-*/%&|!~".includes(prev.text)))
+      ) {
+        continue;
+      }
       if (caseDepth > 0) {
         caseDepth--;
       } else if (next === undefined || (next.kind === "symbol" && next.text === ";")) {

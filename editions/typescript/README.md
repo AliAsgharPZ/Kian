@@ -31,13 +31,14 @@ exhaustion is `data.pool_exhausted`, never a deadlock). Structured codes
 capabilities `data.sql` + `data.sqlite` via `registerDataCapabilities`.
 Parity rules (FireFox re-review): integer parameters bind as INTEGER,
 `changes` counts direct INSERT/UPDATE/DELETE only (0 for SELECT/PRAGMA/
-DDL/EXPLAIN/REPLACE, never stale, trigger/FK-cascade side effects not
-counted), pool checkout is LIFO (TEMP tables and PRAGMAs are
+DDL/EXPLAIN/REPLACE/VALUES, never stale, trigger/FK-cascade side effects
+not counted; `changes` is not a general "did anything change" measure —
+REPLACE reports 0 while its `lastInsertRowid` still moves), pool checkout is LIFO (TEMP tables and PRAGMAs are
 connection-scoped), validation (scan/count/types) runs before prepare,
 `file:` URI paths are rejected, pragma settings are read back at open, a
 failed COMMIT/ROLLBACK discards the dirty connection, and a transaction
 handle expires with its transaction (`data.invalid`, or `data.closed`
-after close). 118 tests total (94 core + 24 data).
+after close). 119 tests total (94 core + 25 data).
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `profile: "development" | "test" | "production"` (default development)

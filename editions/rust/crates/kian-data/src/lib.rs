@@ -561,6 +561,24 @@ struct Scan {
     fault: Option<ScanFault>,
 }
 
+/// SQLite whitespace exactly: space, tab, LF, FF, CR. NBSP and VT are
+/// not whitespace (NBSP is an identifier character, VT a syntax error),
+/// and a BOM is whitespace only at the very start of the SQL, where
+/// SQLite itself skips it. Same set in the TypeScript edition.
+fn is_sqlite_whitespace(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n' | 0x0C | b'\r')
+}
+
+/// SQLite identifier characters (idChar): alphanumerics, `_`, `$`, and
+/// any byte >= 0x80, so non-ASCII identifiers (é, aé) tokenize as one
+/// word in both editions (multi-byte characters are all >= 0x80 bytes).
+fn is_id_start(c: u8) -> bool {
+    c.is_ascii_alphabetic() || c == b'_' || c >= 0x80
+}
+fn is_id_char(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80
+}
+
 fn tokenize(sql: &str) -> (Vec<Token>, usize, Option<ScanFault>, usize) {
     let bytes = sql.as_bytes();
     let n = bytes.len();
@@ -622,8 +640,13 @@ fn tokenize(sql: &str) -> (Vec<Token>, usize, Option<ScanFault>, usize) {
             });
             continue;
         }
-        if c.is_ascii_whitespace() {
+        if is_sqlite_whitespace(c) {
             i += 1;
+            continue;
+        }
+        if i == 0 && bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            // Leading BOM: SQLite skips it, so the scanner must too.
+            i += 3;
             continue;
         }
         if c == b'?' {
@@ -646,19 +669,20 @@ fn tokenize(sql: &str) -> (Vec<Token>, usize, Option<ScanFault>, usize) {
             });
             continue;
         }
+        // Named parameters: SQLite accepts digit-start and non-ASCII
+        // names (@1, :123, $1, @é) and would silently bind NULL, so any
+        // @/:/$ followed by an identifier character is the named fault.
         if (c == b'@' || c == b':' || c == b'$')
             && bytes
                 .get(i + 1)
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+                .is_some_and(|b| is_id_char(*b) && *b != b'$')
         {
             if fault.is_none() {
                 fault = Some(ScanFault::Named);
                 fault_index = tokens.len();
             }
             i += 1;
-            while i < n
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-            {
+            while i < n && is_id_char(bytes[i]) {
                 i += 1;
             }
             tokens.push(Token {
@@ -667,11 +691,9 @@ fn tokenize(sql: &str) -> (Vec<Token>, usize, Option<ScanFault>, usize) {
             });
             continue;
         }
-        if c.is_ascii_alphabetic() || c == b'_' {
+        if is_id_start(c) {
             let start = i;
-            while i < n
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-            {
+            while i < n && is_id_char(bytes[i]) {
                 i += 1;
             }
             tokens.push(Token {
@@ -883,7 +905,7 @@ fn scan_sql(sql: &str) -> Result<Scan> {
                     }
                     if (ahead.kind == TokenKind::Symbol && (ahead.text == "," || ahead.text == ";"))
                         || (ahead.kind == TokenKind::Word
-                            && (ahead.text == "from" || ahead.text == "end"))
+                            && matches!(ahead.text.as_str(), "from" | "end" | "else" | "then"))
                     {
                         break;
                     }
@@ -897,6 +919,56 @@ fn scan_sql(sql: &str) -> Result<Scan> {
             if prev.map(|t| t.text.as_str()) == Some(".")
                 || next.map(|t| t.text.as_str()) == Some("=")
             {
+                continue;
+            }
+            // Operand position: THEN end ELSE ..., ELSE end END, WHEN
+            // end, SELECT end, x > end — a bare column named end, not a
+            // closer. A CASE/trigger closing END follows a complete
+            // expression.
+            let operand_position = match prev {
+                Some(token) if token.kind == TokenKind::Word => matches!(
+                    token.text.as_str(),
+                    "then"
+                        | "else"
+                        | "when"
+                        | "case"
+                        | "select"
+                        | "where"
+                        | "and"
+                        | "or"
+                        | "not"
+                        | "on"
+                        | "having"
+                        | "distinct"
+                        | "by"
+                        | "as"
+                        | "is"
+                        | "in"
+                        | "like"
+                        | "between"
+                        | "limit"
+                ),
+                Some(token) if token.kind == TokenKind::Symbol => {
+                    matches!(
+                        token.text.as_str(),
+                        "(" | ","
+                            | "="
+                            | "<"
+                            | ">"
+                            | "+"
+                            | "-"
+                            | "*"
+                            | "/"
+                            | "%"
+                            | "&"
+                            | "|"
+                            | "!"
+                            | "~"
+                    )
+                }
+                _ => false,
+            };
+            if operand_position {
                 continue;
             }
             if case_depth > 0 {
@@ -966,7 +1038,7 @@ fn validate_params(params: &[SqlValue], scan: &Scan) -> Result<()> {
 fn skip_trivia(bytes: &[u8], mut pos: usize, semicolons: bool) -> usize {
     loop {
         match bytes.get(pos) {
-            Some(b) if b.is_ascii_whitespace() => pos += 1,
+            Some(b) if is_sqlite_whitespace(*b) => pos += 1,
             Some(b';') if semicolons => pos += 1,
             Some(b'-') if bytes.get(pos + 1) == Some(&b'-') => {
                 while let Some(b) = bytes.get(pos) {
@@ -1133,7 +1205,11 @@ impl Database {
                     .with_detail("key", "path"),
             );
         }
-        if path.len() >= 5 && path[..5].eq_ignore_ascii_case("file:") {
+        if path
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file:"))
+        {
             // URI paths are not part of the contract (plain file path
             // or :memory: only); the TypeScript edition rejects them
             // identically instead of interpreting the URI.
@@ -1242,20 +1318,16 @@ impl Database {
     {
         let checkout = self.pool.checkout()?;
         let connection = checkout.connection();
-        connection.exec_internal(mode.begin_sql())?;
-
+        // Register before BEGIN and unregister only after COMMIT /
+        // ROLLBACK completes, so a close() from another thread at any
+        // point of the transaction — BEGIN and COMMIT included — is
+        // rejected (no carve-out, like the TypeScript edition).
         let thread = std::thread::current().id();
         lock(&self.pool.state).transaction_threads.push(thread);
-        let savepoints = AtomicU64::new(0);
-        let tx = Transaction {
-            connection,
-            savepoints: &savepoints,
-        };
-        let outcome = catch_unwind(AssertUnwindSafe(|| f(&tx)));
-        {
+        let unregister = |pool: &Pool| {
             // Remove one registration (the same thread may hold nested
             // transactions on different pooled connections).
-            let mut state = lock(&self.pool.state);
+            let mut state = lock(&pool.state);
             if let Some(position) = state
                 .transaction_threads
                 .iter()
@@ -1263,9 +1335,20 @@ impl Database {
             {
                 state.transaction_threads.remove(position);
             }
+        };
+        if let Err(error) = connection.exec_internal(mode.begin_sql()) {
+            unregister(&self.pool);
+            return Err(error);
         }
 
-        match outcome {
+        let savepoints = AtomicU64::new(0);
+        let tx = Transaction {
+            connection,
+            savepoints: &savepoints,
+        };
+        let outcome = catch_unwind(AssertUnwindSafe(|| f(&tx)));
+
+        let result = match outcome {
             Ok(Ok(value)) => match connection.exec_internal("COMMIT") {
                 Ok(()) => Ok(value),
                 Err(error) => {
@@ -1282,9 +1365,12 @@ impl Database {
             }
             Err(panic) => {
                 let _ = connection.exec_internal("ROLLBACK");
+                unregister(&self.pool);
                 resume_unwind(panic)
             }
-        }
+        };
+        unregister(&self.pool);
+        result
     }
 
     /// Close the pool. Idempotent; afterwards query/execute/transaction

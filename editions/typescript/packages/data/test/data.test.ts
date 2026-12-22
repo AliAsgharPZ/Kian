@@ -651,3 +651,96 @@ test("data 24. big lastInsertRowid; pool_exhausted message and remediation", () 
   );
   db.close();
 });
+
+test("data 25. Amendment 2: BOM, whitespace set, non-ASCII idents/params", () => {
+  const db = mem();
+  db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
+  // Leading BOM is whitespace in the scanner (SQLite skips it too):
+  // tx-control is still rejected, DML verb/changes are seen.
+  for (const sql of ["\uFEFFBEGIN", "\uFEFFCOMMIT", "\uFEFFROLLBACK"]) {
+    const err = errOf(() => db.execute(sql));
+    assert.equal(err.code, "data.invalid", JSON.stringify(sql));
+    assert.match(err.message, /Transaction control/);
+  }
+  assert.equal(db.execute("\uFEFFINSERT INTO t (v) VALUES (1)").changes, 1);
+  // BOM before CREATE TRIGGER is one statement, not a false multi.
+  db.execute("CREATE TABLE src (x INTEGER)");
+  db.execute("CREATE TABLE log (v INTEGER)");
+  db.execute(
+    "\uFEFFCREATE TRIGGER trg_bom AFTER INSERT ON src BEGIN INSERT INTO log VALUES (NEW.x); END",
+  );
+  db.execute("INSERT INTO src VALUES (3)");
+  assert.equal(db.queryOne("SELECT v FROM log")?.v, 3);
+  // SQLite whitespace only [space \t\n\f\r]: NBSP is an identifier
+  // character and VT is not whitespace, so neither reaches the
+  // tx-control guard; both are prepare-time syntax errors.
+  assert.equal(codeOf(() => db.execute("\u00A0BEGIN")), "data.query_failed");
+  assert.equal(codeOf(() => db.execute("\vBEGIN")), "data.query_failed");
+  // Non-ASCII CTE names tokenize as one identifier: verb is INSERT.
+  assert.equal(
+    db.execute("WITH é AS (SELECT 2 AS v) INSERT INTO t (v) SELECT v FROM é").changes,
+    1,
+  );
+  assert.equal(
+    db.execute("WITH aé AS (SELECT 3 AS v) INSERT INTO t (v) SELECT v FROM aé").changes,
+    1,
+  );
+  // Digit-start and non-ASCII named params: data.invalid, never NULL.
+  for (const sql of [
+    "SELECT @1",
+    "SELECT :123",
+    "SELECT $1",
+    "SELECT @é",
+    "SELECT :é",
+    "SELECT $é1",
+  ]) {
+    const err = errOf(() => db.query(sql));
+    assert.equal(err.code, "data.invalid", sql);
+    assert.match(err.message, /Named parameters/);
+    assert.deepEqual(err.details, { expected: "0", actual: "0" }, sql);
+  }
+  assert.deepEqual(errOf(() => db.query("SELECT @1", [1])).details, {
+    expected: "0",
+    actual: "1",
+  });
+  // REPLACE: changes = 0 but lastInsertRowid moves when the conflict
+  // physically deletes + re-inserts; VALUES: changes = 0. So `changes`
+  // is not a general "did anything change" measure.
+  db.execute("CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT UNIQUE)");
+  const before = db.execute("INSERT INTO u VALUES (1, 'a@x')");
+  const replaced = db.execute("REPLACE INTO u VALUES (2, 'a@x')");
+  assert.equal(replaced.changes, 0);
+  assert.equal(before.lastInsertRowid, 1);
+  assert.equal(replaced.lastInsertRowid, 2);
+  assert.equal(db.queryOne("SELECT id FROM u")?.id, 2);
+  const values = db.execute("VALUES (1), (2)");
+  assert.equal(values.changes, 0);
+  assert.equal(values.lastInsertRowid, replaced.lastInsertRowid);
+  // Bare column named end inside CASE in a trigger body is an
+  // identifier (THEN end ELSE / ELSE end), not a CASE closer.
+  db.execute('CREATE TABLE vals ("end" INTEGER)');
+  db.execute("INSERT INTO vals VALUES (42)");
+  db.execute(
+    "CREATE TRIGGER trg_end AFTER INSERT ON src BEGIN " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN end ELSE 0 END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x < 0 THEN 0 ELSE end END FROM vals; " +
+      "INSERT INTO log(v) VALUES (7); END",
+  );
+  db.execute("INSERT INTO src VALUES (1)");
+  assert.deepEqual(
+    db.query("SELECT v FROM log ORDER BY rowid").map((r) => r.v),
+    [3, 42, 42, 7, 1]  // trg_bom fires too (inserts NEW.x = 1),
+  );
+  db.close();
+  // Unicode file path opens normally (byte-wise file: check).
+  const dir = mkdtempSync(join(tmpdir(), "kian-data-"));
+  try {
+    const unicode = openDatabase({ path: join(dir, "ééé.db"), poolSize: 2 });
+    unicode.execute("CREATE TABLE t (v INTEGER)");
+    unicode.execute("INSERT INTO t VALUES (9)");
+    assert.equal(unicode.queryOne("SELECT v FROM t")?.v, 9);
+    unicode.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

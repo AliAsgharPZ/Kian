@@ -41,13 +41,14 @@ after close is `data.closed`, closing inside a transaction is
 `data.invalid` — including from another thread while a transaction is
 in flight (no carve-out). Parity rules (FireFox re-review): `changes`
 counts direct INSERT/UPDATE/DELETE only (0 for SELECT/PRAGMA/DDL/
-EXPLAIN/REPLACE, never stale, trigger/FK-cascade side effects not
-counted), pool checkout is LIFO (TEMP tables and PRAGMAs are
+EXPLAIN/REPLACE/VALUES, never stale, trigger/FK-cascade side effects not
+counted; `changes` is not a general "did anything change" measure —
+REPLACE reports 0 while its `last_insert_rowid` still moves), pool checkout is LIFO (TEMP tables and PRAGMAs are
 connection-scoped), validation (scan/count/types) runs before prepare,
 `file:` URI paths are rejected, pragma settings are read back at open,
 and a connection left mid-transaction is discarded, never repooled.
 `DATA_CAPABILITIES` = `data.sql`, `data.sqlite` via
-`register_data_capabilities`. 24 data tests, 114 tests total.
+`register_data_capabilities`. 25 data tests, 115 tests total.
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `Profile::{Development,Test,Production}` (default development) with
