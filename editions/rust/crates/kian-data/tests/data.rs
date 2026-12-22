@@ -581,3 +581,522 @@ fn capability_registration() {
     let error = err(register_data_capabilities(&mut registry));
     assert_eq!(error.code, ErrorCode::CapabilityDuplicate);
 }
+
+// --- Slice 7 re-review vectors (FireFox parity review, group msg 421).
+// The same vectors run in the TypeScript edition's test/data.test.ts.
+// (The transaction-facade-expiry vector is TypeScript-only: in Rust the
+// borrow checker makes a stored facade unrepresentable.)
+
+#[test]
+fn integer_parameters_bind_as_integer_not_real() {
+    let db = memory(2);
+    let probe = |value: SqlValue| {
+        db.query_one("SELECT typeof(?) AS t, ? AS v", &[value.clone(), value])
+            .expect("probe")
+            .expect("row")
+    };
+    let row = probe(SqlValue::Integer(2));
+    assert_eq!(row.get("t"), Some(&text("integer")));
+    assert_eq!(row.get("v"), Some(&SqlValue::Integer(2)));
+    let row = probe(SqlValue::Integer(0));
+    assert_eq!(row.get("t"), Some(&text("integer")));
+    assert_eq!(row.get("v"), Some(&SqlValue::Integer(0)));
+    let row = probe(SqlValue::Integer(9_007_199_254_740_992));
+    assert_eq!(row.get("t"), Some(&text("integer")));
+    assert_eq!(
+        row.get("v"),
+        Some(&SqlValue::Integer(9_007_199_254_740_992))
+    );
+    let row = probe(SqlValue::Real(1e21));
+    assert_eq!(row.get("t"), Some(&text("real")));
+    assert_eq!(row.get("v"), Some(&SqlValue::Real(1e21)));
+    let row = probe(SqlValue::Real(2.5));
+    assert_eq!(row.get("t"), Some(&text("real")));
+    let row = probe(SqlValue::Integer(i64::MIN));
+    assert_eq!(row.get("t"), Some(&text("integer")));
+    assert_eq!(row.get("v"), Some(&SqlValue::Integer(i64::MIN)));
+}
+
+#[test]
+fn changes_only_for_insert_update_delete_never_stale() {
+    let db = memory(2);
+    db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)", &[])
+        .expect("create");
+    assert_eq!(
+        db.execute("INSERT INTO t (v) VALUES (1)", &[])
+            .expect("ins")
+            .changes,
+        1
+    );
+    assert_eq!(
+        db.execute(
+            "WITH x AS (SELECT 2 AS v) INSERT INTO t (v) SELECT v FROM x RETURNING id",
+            &[],
+        )
+        .expect("with insert")
+        .changes,
+        1
+    );
+    assert_eq!(
+        db.execute(
+            "WITH x AS (SELECT 9 AS v) UPDATE t SET v = (SELECT v FROM x) RETURNING id",
+            &[],
+        )
+        .expect("with update")
+        .changes,
+        2
+    );
+    assert_eq!(
+        db.execute(
+            "WITH x AS (SELECT 1 AS id) DELETE FROM t WHERE id IN (SELECT id FROM x) RETURNING id",
+            &[],
+        )
+        .expect("with delete")
+        .changes,
+        1
+    );
+    let rowid = db
+        .execute("INSERT INTO t (v) VALUES (3)", &[])
+        .expect("ins")
+        .last_insert_rowid;
+    for sql in [
+        "PRAGMA foreign_keys = ON",
+        "PRAGMA journal_mode = WAL",
+        "EXPLAIN INSERT INTO t (v) VALUES (4)",
+        "CREATE TABLE u (x INTEGER)",
+        "SELECT * FROM t",
+    ] {
+        let result = db.execute(sql, &[]).expect(sql);
+        assert_eq!(result.changes, 0, "{sql}");
+        assert_eq!(result.last_insert_rowid, rowid, "{sql}");
+    }
+    // REPLACE is not in the canonical changes set: changes = 0 (its
+    // last_insert_rowid still moves, as SQLite reports it, both editions).
+    assert_eq!(
+        db.execute("REPLACE INTO t (id, v) VALUES (1, 5)", &[])
+            .expect("replace")
+            .changes,
+        0
+    );
+    assert_eq!(
+        db.execute(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 3) \
+             INSERT INTO t (v) SELECT x FROM cnt",
+            &[],
+        )
+        .expect("recursive with insert")
+        .changes,
+        3
+    );
+    assert_eq!(
+        db.execute("UPDATE t SET v = 0 WHERE id = 404", &[])
+            .expect("upd")
+            .changes,
+        0
+    );
+    assert_eq!(
+        db.execute("DELETE FROM t WHERE id = 404", &[])
+            .expect("del")
+            .changes,
+        0
+    );
+    // Direct DML only: trigger and FK-cascade side effects do not count.
+    db.execute("CREATE TABLE src (id INTEGER PRIMARY KEY)", &[])
+        .expect("src");
+    db.execute("CREATE TABLE log (v INTEGER)", &[])
+        .expect("log");
+    db.execute(
+        "CREATE TRIGGER trg AFTER INSERT ON src BEGIN \
+         INSERT INTO log VALUES (1); INSERT INTO log VALUES (2); END",
+        &[],
+    )
+    .expect("trigger");
+    assert_eq!(
+        db.execute("INSERT INTO src VALUES (1)", &[])
+            .expect("ins")
+            .changes,
+        1
+    );
+    db.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)", &[])
+        .expect("parent");
+    db.execute(
+        "CREATE TABLE child (id INTEGER PRIMARY KEY, \
+         pid INTEGER REFERENCES parent(id) ON DELETE CASCADE)",
+        &[],
+    )
+    .expect("child");
+    db.execute("INSERT INTO parent VALUES (1)", &[])
+        .expect("parent row");
+    db.execute("INSERT INTO child VALUES (1, 1)", &[])
+        .expect("child 1");
+    db.execute("INSERT INTO child VALUES (2, 1)", &[])
+        .expect("child 2");
+    assert_eq!(
+        db.execute("DELETE FROM parent WHERE id = 1", &[])
+            .expect("cascade delete")
+            .changes,
+        1
+    );
+    let row = db
+        .query_one("SELECT count(*) AS c FROM child", &[])
+        .expect("count")
+        .expect("row");
+    assert_eq!(row.get("c"), Some(&SqlValue::Integer(0)));
+}
+
+#[test]
+fn lifo_pool_temp_tables_and_pragmas_are_connection_scoped() {
+    let db = memory(2);
+    db.execute("CREATE TEMP TABLE temp_t (v INTEGER)", &[])
+        .expect("temp create");
+    db.execute("INSERT INTO temp_t VALUES (7)", &[])
+        .expect("temp insert");
+    let row = db
+        .query_one("SELECT v FROM temp_t", &[])
+        .expect("temp select")
+        .expect("row");
+    assert_eq!(row.get("v"), Some(&SqlValue::Integer(7)));
+    db.execute("PRAGMA foreign_keys = OFF", &[])
+        .expect("fk off");
+    let row = db
+        .query_one("PRAGMA foreign_keys", &[])
+        .expect("fk")
+        .expect("row");
+    assert_eq!(row.columns()[0].1, SqlValue::Integer(0));
+    db.execute("PRAGMA foreign_keys = ON", &[]).expect("fk on");
+    let row = db
+        .query_one("PRAGMA foreign_keys", &[])
+        .expect("fk")
+        .expect("row");
+    assert_eq!(row.columns()[0].1, SqlValue::Integer(1));
+}
+
+#[test]
+fn deferred_fk_commit_failure_rolls_back_pool_recovers() {
+    let db = memory(2);
+    db.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)", &[])
+        .expect("parent");
+    db.execute(
+        "CREATE TABLE child (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id) \
+         DEFERRABLE INITIALLY DEFERRED)",
+        &[],
+    )
+    .expect("child");
+    let error = err(db.transaction(TransactionMode::Immediate, |tx| {
+        tx.execute("INSERT INTO child VALUES (1, 404)", &[])?;
+        Ok(())
+    }));
+    assert_eq!(error.code, ErrorCode::DataConstraint);
+    let row = db
+        .query_one("SELECT count(*) AS c FROM child", &[])
+        .expect("count")
+        .expect("row");
+    assert_eq!(row.get("c"), Some(&SqlValue::Integer(0)));
+    // The connection is clean again: the next transaction works.
+    db.transaction(TransactionMode::Immediate, |tx| {
+        tx.execute("INSERT INTO parent VALUES (404)", &[])?;
+        tx.execute("INSERT INTO child VALUES (1, 404)", &[])?;
+        Ok(())
+    })
+    .expect("recovery transaction");
+    let row = db
+        .query_one("SELECT count(*) AS c FROM child", &[])
+        .expect("count")
+        .expect("row");
+    assert_eq!(row.get("c"), Some(&SqlValue::Integer(1)));
+}
+
+#[test]
+fn validation_faults_win_over_prepare_faults() {
+    let db = memory(2);
+    db.execute("CREATE TABLE t (v INTEGER)", &[])
+        .expect("create");
+    let error = err(db.query("SELECT * FROM missing WHERE x = ?", &[]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.detail("expected"), Some("1"));
+    assert_eq!(error.detail("actual"), Some("0"));
+    let error = err(db.query(
+        "SELECT * FROM missing WHERE x = @x",
+        &[SqlValue::Integer(1)],
+    ));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert!(
+        error.message.contains("Named parameters"),
+        "{}",
+        error.message
+    );
+    assert_eq!(error.detail("expected"), Some("0"));
+    assert_eq!(error.detail("actual"), Some("1"));
+    let error = err(db.execute("SELECT * FROM missing; SELECT 2", &[]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.message, "Only one SQL statement is allowed.");
+    let error = err(db.query(
+        "SELECT * FROM missing WHERE x = ?",
+        &[SqlValue::Real(f64::NAN)],
+    ));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.message, "Numeric parameter must be finite.");
+    let error = err(db.query("SELEC ? ?", &[SqlValue::Integer(1)]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.detail("expected"), Some("2"));
+    assert_eq!(error.detail("actual"), Some("1"));
+    let error = err(db.query("BEGIN1", &[]));
+    assert_eq!(error.code, ErrorCode::DataQueryFailed);
+    let error = err(db.query("SELECT ?0", &[]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.detail("expected"), Some("0"));
+    assert_eq!(error.detail("actual"), Some("0"));
+    let error = err(db.query("SELECT ?0", &[SqlValue::Integer(1)]));
+    assert_eq!(error.detail("actual"), Some("1"));
+    let error = err(db.execute("INSERT INTO t VALUES (1)\0garbage", &[]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.message, "SQL must not contain NUL characters.");
+    let row = db
+        .query_one("SELECT count(*) AS c FROM t", &[])
+        .expect("count")
+        .expect("row");
+    assert_eq!(row.get("c"), Some(&SqlValue::Integer(0)));
+    // First fault in scan order wins.
+    let error = err(db.query("SELECT 1; SELECT @x", &[SqlValue::Integer(1)]));
+    assert_eq!(error.message, "Only one SQL statement is allowed.");
+    let error = err(db.execute("BEGIN @x", &[]));
+    assert!(
+        error.message.contains("Transaction control (BEGIN)"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn trigger_body_begin_end_columns_case_second_statement() {
+    let db = memory(2);
+    db.execute("CREATE TABLE src (x INTEGER)", &[])
+        .expect("src");
+    db.execute("CREATE TABLE log (\"end\" INTEGER, \"begin\" INTEGER)", &[])
+        .expect("log");
+    db.execute(
+        "CREATE TRIGGER trg AFTER INSERT ON src BEGIN \
+         INSERT INTO log(end, begin) VALUES (NEW.x, NEW.x + 1); \
+         INSERT INTO log(end) VALUES (CASE WHEN NEW.x > 0 THEN 100 ELSE 200 END); \
+         END",
+        &[],
+    )
+    .expect("trigger");
+    db.execute("INSERT INTO src VALUES (5)", &[])
+        .expect("insert");
+    let rows = db
+        .query("SELECT end, begin FROM log ORDER BY rowid", &[])
+        .expect("log rows");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get("end"), Some(&SqlValue::Integer(5)));
+    assert_eq!(rows[0].get("begin"), Some(&SqlValue::Integer(6)));
+    assert_eq!(rows[1].get("end"), Some(&SqlValue::Integer(100)));
+    assert_eq!(rows[1].get("begin"), Some(&SqlValue::Null));
+    // WHEN clause with its own CASE ... END before the body BEGIN.
+    db.execute(
+        "CREATE TRIGGER trg_when AFTER INSERT ON src \
+         WHEN CASE WHEN NEW.x > 10 THEN 1 ELSE 0 END \
+         BEGIN INSERT INTO log(end) VALUES (999); END",
+        &[],
+    )
+    .expect("when-case trigger");
+    db.execute("INSERT INTO src VALUES (20)", &[])
+        .expect("insert 20");
+    let row = db
+        .query_one("SELECT count(*) AS c FROM log WHERE end = 999", &[])
+        .expect("count")
+        .expect("row");
+    assert_eq!(row.get("c"), Some(&SqlValue::Integer(1)));
+    // A second statement after the trigger's END is not silently ignored.
+    let error = err(db.execute(
+        "CREATE TRIGGER trg2 AFTER INSERT ON src BEGIN \
+         INSERT INTO log(end) VALUES (1); END; SELECT 1",
+        &[],
+    ));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.message, "Only one SQL statement is allowed.");
+}
+
+#[test]
+fn file_uri_paths_rejected_open_failed_details() {
+    for path in ["file:x?mode=memory", "FILE:x", "file:/tmp/x.db?mode=ro"] {
+        let error = err(Database::open(path, PoolConfig::default()));
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{path}");
+        assert_eq!(error.detail("key"), Some("path"));
+    }
+    // A directory cannot be opened.
+    let dir = std::env::temp_dir();
+    let error = err(Database::open(
+        dir.to_str().expect("temp dir is UTF-8"),
+        PoolConfig {
+            pool_size: 2,
+            ..PoolConfig::default()
+        },
+    ));
+    assert_eq!(error.code, ErrorCode::DataOpenFailed);
+    assert_eq!(error.detail("path"), dir.to_str());
+    assert!(error.detail("sqliteCode").is_some());
+    // A corrupt file fails at open (pragma stage), not first query.
+    let temp = TempDb::new();
+    std::fs::write(&temp.path, "not a database at all".repeat(10)).expect("write corrupt");
+    let error = err(Database::open(
+        temp.path_str(),
+        PoolConfig {
+            pool_size: 2,
+            ..PoolConfig::default()
+        },
+    ));
+    assert_eq!(error.code, ErrorCode::DataOpenFailed);
+    assert_eq!(error.detail("path"), Some(temp.path_str()));
+    assert!(error.detail("sqliteCode").is_some());
+}
+
+#[test]
+fn close_from_another_thread_mid_transaction_rejected() {
+    use std::sync::{mpsc, Arc};
+    let db = Arc::new(memory(2));
+    db.execute("CREATE TABLE t (v INTEGER)", &[])
+        .expect("create");
+    let (inside_tx, inside_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let worker_db = Arc::clone(&db);
+    let worker = std::thread::spawn(move || {
+        worker_db
+            .transaction(TransactionMode::Immediate, |tx| {
+                tx.execute("INSERT INTO t VALUES (1)", &[])?;
+                inside_tx.send(()).expect("signal inside");
+                release_rx.recv().expect("wait for release");
+                Ok(())
+            })
+            .expect("worker transaction commits")
+    });
+    inside_rx.recv().expect("worker is inside its transaction");
+    let error = err(db.close());
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.message, "Cannot close database inside a transaction.");
+    assert!(!db.is_closed());
+    release_tx.send(()).expect("release worker");
+    worker.join().expect("worker thread");
+    let row = db
+        .query_one("SELECT count(*) AS c FROM t", &[])
+        .expect("count")
+        .expect("row");
+    assert_eq!(row.get("c"), Some(&SqlValue::Integer(1)));
+    db.close().expect("close after transaction");
+}
+
+#[test]
+fn shared_parity_vectors_empty_order_modes_privacy() {
+    let db = memory(2);
+    db.execute("CREATE TABLE t (s TEXT, b BLOB)", &[])
+        .expect("create");
+    db.execute(
+        "INSERT INTO t VALUES (?, ?)",
+        &[text(""), SqlValue::Blob(Vec::new())],
+    )
+    .expect("insert empty");
+    let row = db
+        .query_one("SELECT s, b, s IS NULL AS sn, b IS NULL AS bn FROM t", &[])
+        .expect("select")
+        .expect("row");
+    assert_eq!(row.get("s"), Some(&text("")));
+    assert_eq!(row.get("b"), Some(&SqlValue::Blob(Vec::new())));
+    assert_eq!(row.get("sn"), Some(&SqlValue::Integer(0)));
+    assert_eq!(row.get("bn"), Some(&SqlValue::Integer(0)));
+    // RETURNING through query().
+    db.execute("CREATE TABLE r (id INTEGER PRIMARY KEY, v TEXT)", &[])
+        .expect("r");
+    let rows = db
+        .query("INSERT INTO r (v) VALUES (?) RETURNING id, v", &[text("x")])
+        .expect("returning");
+    assert_eq!(rows[0].get("v"), Some(&text("x")));
+    // Exact constraint code.
+    db.execute("CREATE TABLE u (email TEXT UNIQUE)", &[])
+        .expect("u");
+    db.execute("INSERT INTO u VALUES ('a@x')", &[])
+        .expect("insert");
+    let error = err(db.execute("INSERT INTO u VALUES ('a@x')", &[]));
+    assert_eq!(error.detail("sqliteCode"), Some("2067"));
+    // $name and ?2 carry expected/actual details.
+    for sql in ["SELECT $name", "SELECT ?2", "SELECT @name", "SELECT :name"] {
+        let error = err(db.query(sql, &[SqlValue::Integer(1)]));
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{sql}");
+        assert_eq!(error.detail("expected"), Some("0"), "{sql}");
+        assert_eq!(error.detail("actual"), Some("1"), "{sql}");
+    }
+    // Transaction modes.
+    for mode in [
+        TransactionMode::Deferred,
+        TransactionMode::Immediate,
+        TransactionMode::Exclusive,
+    ] {
+        db.transaction(mode, |tx| {
+            tx.execute("INSERT INTO r (v) VALUES ('mode')", &[])?;
+            Ok(())
+        })
+        .expect("mode transaction");
+    }
+    // :memory: is private per Database.
+    let other = memory(1);
+    let error = err(other.query("SELECT * FROM t", &[]));
+    assert_eq!(error.code, ErrorCode::DataQueryFailed);
+    // File database pragma readbacks, custom busy timeout.
+    let temp = TempDb::new();
+    let file = Database::open(
+        temp.path_str(),
+        PoolConfig {
+            pool_size: 2,
+            busy_timeout_ms: 1234,
+        },
+    )
+    .expect("open file");
+    let row = file
+        .query_one("PRAGMA busy_timeout", &[])
+        .expect("pragma")
+        .expect("row");
+    assert_eq!(row.columns()[0].1, SqlValue::Integer(1234));
+    let row = file
+        .query_one("PRAGMA synchronous", &[])
+        .expect("pragma")
+        .expect("row");
+    assert_eq!(row.columns()[0].1, SqlValue::Integer(1));
+    let row = file
+        .query_one("PRAGMA journal_mode", &[])
+        .expect("pragma")
+        .expect("row");
+    assert_eq!(row.columns()[0].1, text("wal"));
+    let row = file
+        .query_one("PRAGMA foreign_keys", &[])
+        .expect("pragma")
+        .expect("row");
+    assert_eq!(row.columns()[0].1, SqlValue::Integer(1));
+    file.close().expect("close file");
+}
+
+#[test]
+fn big_last_insert_rowid_pool_exhausted_message_remediation() {
+    let db = memory(1);
+    db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)", &[])
+        .expect("create");
+    let result = db
+        .execute(
+            "INSERT INTO t (id) VALUES (?)",
+            &[SqlValue::Integer(9_007_199_254_740_993)],
+        )
+        .expect("insert big id");
+    assert_eq!(result.changes, 1);
+    assert_eq!(result.last_insert_rowid, 9_007_199_254_740_993);
+    let mut exhausted = None;
+    db.transaction(TransactionMode::Immediate, |_tx| {
+        exhausted = Some(err(db.transaction(TransactionMode::Immediate, |_| Ok(()))));
+        Ok(())
+    })
+    .expect("outer transaction");
+    let exhausted = exhausted.expect("captured error");
+    assert_eq!(exhausted.code, ErrorCode::DataPoolExhausted);
+    assert_eq!(exhausted.message, "All pooled connections are busy.");
+    assert_eq!(
+        exhausted.remediation.as_deref(),
+        Some("Increase the pool size or finish the open transaction first.")
+    );
+}

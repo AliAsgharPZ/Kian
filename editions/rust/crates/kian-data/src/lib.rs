@@ -10,7 +10,11 @@
 //! `@name`/`:name`/`$name` and numbered `?NNN` parameters are rejected),
 //! raw SQL verbatim (no rewriting, no ORM), pooled connections opened
 //! eagerly, `transaction()` checks out one connection for the whole
-//! closure and nested `tx.transaction()` is a savepoint.
+//! closure and nested `tx.transaction()` is a savepoint. Validation
+//! (scan, parameter count, parameter types) happens before prepare in
+//! both editions, pool checkout is LIFO in both (so TEMP tables and
+//! PRAGMA settings, which are connection-scoped, behave identically),
+//! and `changes` is reported only for INSERT/UPDATE/DELETE.
 
 mod ffi;
 
@@ -102,7 +106,8 @@ impl Row {
 /// Result of [`Database::execute`] / [`Transaction::execute`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecuteResult {
-    /// Rows inserted/updated/deleted by the statement (0 for a SELECT).
+    /// Rows inserted/updated/deleted by an INSERT/UPDATE/DELETE
+    /// statement; 0 for every other statement, never stale.
     pub changes: i64,
     /// Rowid of the most recent successful INSERT on that connection.
     pub last_insert_rowid: i64,
@@ -184,6 +189,8 @@ struct OpenSpec {
     flags: c_int,
     busy_timeout_ms: i64,
     is_memory: bool,
+    /// The user-facing path, for `data.open_failed` error details.
+    display_path: String,
 }
 
 impl Connection {
@@ -199,8 +206,9 @@ impl Connection {
                 let message = cstr_lossy(unsafe { sqlite3_errstr(rc) });
                 KianError::new(ErrorCode::DataOpenFailed, message)
                     .with_detail("sqliteCode", rc.to_string())
+                    .with_detail("path", spec.display_path.clone())
             } else {
-                let error = sqlite_error(db, true);
+                let error = sqlite_error(db, true).with_detail("path", spec.display_path.clone());
                 // SAFETY: db is the handle open_v2 just returned.
                 unsafe { sqlite3_close(db) };
                 error
@@ -227,6 +235,9 @@ impl Connection {
         let open_failed = |error: KianError| {
             let mut mapped = KianError::new(ErrorCode::DataOpenFailed, error.message);
             mapped.details = error.details;
+            if mapped.detail("path").is_none() {
+                mapped = mapped.with_detail("path", spec.display_path.clone());
+            }
             mapped
         };
         let pragma = |sql: &str| -> Result<Option<SqlValue>> {
@@ -245,7 +256,9 @@ impl Connection {
                     other => Err(KianError::new(
                         ErrorCode::DataOpenFailed,
                         format!("Could not enable {what} (got {other:?})."),
-                    )),
+                    )
+                    .with_detail("sqliteCode", "0")
+                    .with_detail("path", spec.display_path.clone())),
                 }
             };
         set_and_expect(
@@ -260,7 +273,9 @@ impl Connection {
                 return Err(KianError::new(
                     ErrorCode::DataOpenFailed,
                     format!("Could not enable busy_timeout (got {other:?})."),
-                ))
+                )
+                .with_detail("sqliteCode", "0")
+                .with_detail("path", spec.display_path.clone()))
             }
         }
         if !spec.is_memory {
@@ -288,19 +303,23 @@ impl Connection {
     /// Internal statement with no user-facing checks (BEGIN/COMMIT/... and
     /// savepoints). Rows, if any, are discarded.
     fn exec_internal(&self, sql: &str) -> Result<()> {
-        self.prepare_and_step(sql, &[], false).map(|_| ())
+        self.prepare_and_step(sql, &[], false, None).map(|_| ())
     }
 
-    /// User statement: shape checks, then prepare/bind/step.
+    /// User statement: scan + parameter validation first (identical to
+    /// the TypeScript edition, always before prepare), then
+    /// prepare/bind/step.
     fn run(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Row>> {
-        check_statement_shape(sql)?;
-        self.prepare_and_step(sql, params, true)
+        let scan = scan_sql(sql)?;
+        validate_params(params, &scan)?;
+        self.prepare_and_step(sql, params, true, scan.verb.as_deref())
             .map(|outcome| outcome.rows)
     }
 
     fn run_execute(&self, sql: &str, params: &[SqlValue]) -> Result<ExecuteResult> {
-        check_statement_shape(sql)?;
-        let outcome = self.prepare_and_step(sql, params, false)?;
+        let scan = scan_sql(sql)?;
+        validate_params(params, &scan)?;
+        let outcome = self.prepare_and_step(sql, params, false, scan.verb.as_deref())?;
         Ok(ExecuteResult {
             changes: outcome.changes,
             last_insert_rowid: outcome.last_insert_rowid,
@@ -312,6 +331,7 @@ impl Connection {
         sql: &str,
         params: &[SqlValue],
         collect_rows: bool,
+        verb: Option<&str>,
     ) -> Result<Outcome> {
         let mut raw_stmt: *mut sqlite3_stmt = ptr::null_mut();
         let mut tail: *const c_char = ptr::null();
@@ -334,8 +354,9 @@ impl Connection {
             return Err(sqlite_error(self.db, false));
         }
         if raw_stmt.is_null() {
-            // Empty or comment/semicolon-only SQL.
-            return Err(invalid("SQL statement is empty."));
+            // Empty or comment/semicolon-only SQL (the scanner normally
+            // rejects this before prepare; this is the backstop).
+            return Err(invalid("SQL contains no statement."));
         }
         let stmt = Stmt { stmt: raw_stmt };
 
@@ -348,7 +369,7 @@ impl Connection {
             unsafe { tail.offset_from(sql.as_ptr() as *const c_char) as usize }
         };
         if !tail_is_trivia(&sql.as_bytes()[tail_offset.min(sql.len())..]) {
-            return Err(invalid("Only one SQL statement is allowed at a time."));
+            return Err(invalid("Only one SQL statement is allowed."));
         }
 
         self.bind_params(&stmt, params)?;
@@ -368,13 +389,16 @@ impl Connection {
             }
         }
         // SAFETY: db/stmt are live; read before the statement is
-        // finalized by Drop. sqlite3_changes keeps the previous writing
-        // statement's count, so a read-only statement (SELECT) reports 0.
+        // finalized by Drop. `changes` is defined only for
+        // INSERT/UPDATE/DELETE (including WITH ... INSERT/UPDATE/DELETE
+        // ... RETURNING); every other statement (SELECT, PRAGMA, DDL,
+        // EXPLAIN, REPLACE, ...) reports 0, never the connection's
+        // stale sqlite3_changes count. Same in the TypeScript edition.
         let (changes, last_insert_rowid) = unsafe {
-            let changes = if sqlite3_stmt_readonly(stmt.stmt) != 0 {
-                0
-            } else {
+            let changes = if matches!(verb, Some("insert" | "update" | "delete")) {
                 i64::from(sqlite3_changes(self.db))
+            } else {
+                0
             };
             (changes, sqlite3_last_insert_rowid(self.db))
         };
@@ -386,38 +410,9 @@ impl Connection {
     }
 
     fn bind_params(&self, stmt: &Stmt, params: &[SqlValue]) -> Result<()> {
-        // SAFETY: stmt is a live prepared statement.
-        let count = unsafe { sqlite3_bind_parameter_count(stmt.stmt) };
-        // Only bare positional `?` is supported. SQLite reports a name for
-        // named (@name/:name/$name) and numbered (?NNN) parameters and
-        // null for bare `?`; its parser already ignores anything inside
-        // strings, comments and quoted identifiers.
-        let mut positional = 0usize;
-        let mut has_named_or_numbered = false;
-        for index in 1..=count {
-            // SAFETY: index is within the parameter count.
-            let name = unsafe { sqlite3_bind_parameter_name(stmt.stmt, index) };
-            if name.is_null() {
-                positional += 1;
-            } else {
-                has_named_or_numbered = true;
-            }
-        }
-        if has_named_or_numbered {
-            return Err(invalid(
-                "Named and numbered parameters are not supported; use positional ? parameters.",
-            )
-            .with_detail("expected", positional.to_string())
-            .with_detail("actual", params.len().to_string()));
-        }
-        if positional != params.len() {
-            return Err(invalid(format!(
-                "Parameter count mismatch: expected {positional}, got {}.",
-                params.len()
-            ))
-            .with_detail("expected", positional.to_string())
-            .with_detail("actual", params.len().to_string()));
-        }
+        // Parameter shape/count/types were validated before prepare
+        // (validate_params, identical to the TypeScript edition); the
+        // scanner counted exactly the bare `?` parameters SQLite sees.
         for (i, param) in params.iter().enumerate() {
             let index = (i + 1) as c_int;
             // SAFETY: stmt is live, index is within the parameter count,
@@ -427,12 +422,7 @@ impl Connection {
                 match param {
                     SqlValue::Null => sqlite3_bind_null(stmt.stmt, index),
                     SqlValue::Integer(value) => sqlite3_bind_int64(stmt.stmt, index, *value),
-                    SqlValue::Real(value) => {
-                        if !value.is_finite() {
-                            return Err(invalid("Real parameters must be finite."));
-                        }
-                        sqlite3_bind_double(stmt.stmt, index, *value)
-                    }
+                    SqlValue::Real(value) => sqlite3_bind_double(stmt.stmt, index, *value),
                     SqlValue::Text(value) => sqlite3_bind_text(
                         stmt.stmt,
                         index,
@@ -533,22 +523,439 @@ fn sqlite_error(db: *mut sqlite3, opening: bool) -> KianError {
 }
 
 // ---------------------------------------------------------------------------
-// SQL shape checks (before prepare): NUL, transaction control as the first
-// keyword. Emptiness and multi-statement are decided by prepare + tail.
+// SQL scanning: one statement, bare ? params only. The same scanner
+// algorithm runs in the TypeScript edition, so validation faults
+// (empty/multi-statement, transaction control, named/numbered
+// parameters, parameter count, parameter types) are decided identically
+// and always before prepare — a validation fault on a missing table is
+// data.invalid in both editions, never data.query_failed.
 // ---------------------------------------------------------------------------
 
-fn check_statement_shape(sql: &str) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenKind {
+    Word,
+    Literal,
+    Symbol,
+    Param,
+}
+
+#[derive(Debug, Clone)]
+struct Token {
+    kind: TokenKind,
+    /// Lowercased word, or the symbol character.
+    text: String,
+}
+
+#[derive(Debug, Clone)]
+enum ScanFault {
+    Named,
+    Numbered,
+    Message(String),
+}
+
+#[derive(Debug)]
+struct Scan {
+    param_count: usize,
+    /// Main statement verb (after any WITH ... CTE list), lowercased.
+    verb: Option<String>,
+    fault: Option<ScanFault>,
+}
+
+fn tokenize(sql: &str) -> (Vec<Token>, usize, Option<ScanFault>, usize) {
+    let bytes = sql.as_bytes();
+    let n = bytes.len();
+    let mut tokens: Vec<Token> = Vec::new();
+    let mut param_count = 0usize;
+    let mut fault: Option<ScanFault> = None;
+    let mut fault_index = usize::MAX;
+    let mut i = 0usize;
+    while i < n {
+        let c = bytes[i];
+        if c == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i < n {
+                if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'\'' || c == b'"' || c == b'`' {
+            i += 1;
+            while i < n {
+                if bytes[i] == c {
+                    if bytes.get(i + 1) == Some(&c) {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            tokens.push(Token {
+                kind: TokenKind::Literal,
+                text: String::new(),
+            });
+            continue;
+        }
+        if c == b'[' {
+            i += 1;
+            while i < n && bytes[i] != b']' {
+                i += 1;
+            }
+            if i < n {
+                i += 1;
+            }
+            tokens.push(Token {
+                kind: TokenKind::Literal,
+                text: String::new(),
+            });
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == b'?' {
+            if bytes.get(i + 1).is_some_and(|b| b.is_ascii_digit()) {
+                if fault.is_none() {
+                    fault = Some(ScanFault::Numbered);
+                    fault_index = tokens.len();
+                }
+                i += 1;
+                while i < n && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+            } else {
+                param_count += 1;
+                i += 1;
+            }
+            tokens.push(Token {
+                kind: TokenKind::Param,
+                text: "?".to_string(),
+            });
+            continue;
+        }
+        if (c == b'@' || c == b':' || c == b'$')
+            && bytes
+                .get(i + 1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        {
+            if fault.is_none() {
+                fault = Some(ScanFault::Named);
+                fault_index = tokens.len();
+            }
+            i += 1;
+            while i < n
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+            {
+                i += 1;
+            }
+            tokens.push(Token {
+                kind: TokenKind::Param,
+                text: (c as char).to_string(),
+            });
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            while i < n
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+            {
+                i += 1;
+            }
+            tokens.push(Token {
+                kind: TokenKind::Word,
+                text: sql[start..i].to_ascii_lowercase(),
+            });
+            continue;
+        }
+        if c.is_ascii_digit() {
+            while i < n && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            tokens.push(Token {
+                kind: TokenKind::Literal,
+                text: String::new(),
+            });
+            continue;
+        }
+        tokens.push(Token {
+            kind: TokenKind::Symbol,
+            text: (c as char).to_string(),
+        });
+        i += 1;
+    }
+    (tokens, param_count, fault, fault_index)
+}
+
+fn word_at(tokens: &[Token], index: usize) -> Option<&str> {
+    tokens
+        .get(index)
+        .filter(|token| token.kind == TokenKind::Word)
+        .map(|token| token.text.as_str())
+}
+
+fn symbol_at(tokens: &[Token], index: usize) -> Option<&str> {
+    tokens
+        .get(index)
+        .filter(|token| token.kind == TokenKind::Symbol)
+        .map(|token| token.text.as_str())
+}
+
+/// Index just past the balanced (...) starting at `index`, or None.
+fn skip_parens(tokens: &[Token], index: usize) -> Option<usize> {
+    if symbol_at(tokens, index) != Some("(") {
+        return None;
+    }
+    let mut depth = 0usize;
+    for i in index..tokens.len() {
+        match symbol_at(tokens, i) {
+            Some("(") => depth += 1,
+            Some(")") => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Main verb: first word, or the word after a WITH ... CTE list.
+fn main_verb(tokens: &[Token]) -> Option<String> {
+    let first = word_at(tokens, 0)?;
+    if first != "with" {
+        return Some(first.to_string());
+    }
+    let mut i = 1;
+    if word_at(tokens, i) == Some("recursive") {
+        i += 1;
+    }
+    loop {
+        // CTE name (word or quoted identifier), optional column list.
+        tokens.get(i)?;
+        i += 1;
+        if symbol_at(tokens, i) == Some("(") {
+            i = skip_parens(tokens, i)?;
+        }
+        if word_at(tokens, i) != Some("as") {
+            return None;
+        }
+        i += 1;
+        if word_at(tokens, i) == Some("materialized") {
+            i += 1;
+        } else if word_at(tokens, i) == Some("not")
+            && word_at(tokens, i + 1) == Some("materialized")
+        {
+            i += 2;
+        }
+        i = skip_parens(tokens, i)?;
+        if symbol_at(tokens, i) == Some(",") {
+            i += 1;
+            continue;
+        }
+        return word_at(tokens, i).map(|word| word.to_string());
+    }
+}
+
+/// Validate the statement shape before prepare: no NUL, non-empty,
+/// exactly one statement (CREATE TRIGGER ... BEGIN ... END counts as
+/// one; columns named begin/end inside the body are identifiers, not
+/// keywords), no transaction-control statement, only bare positional ?
+/// parameters. Strings, quoted identifiers and comments are skipped.
+/// The first fault in scan order wins.
+fn scan_sql(sql: &str) -> Result<Scan> {
     if sql.contains('\0') {
         return Err(invalid("SQL must not contain NUL characters."));
     }
-    if let Some(keyword) = first_keyword(sql.as_bytes()) {
+    let (tokens, param_count, token_fault, fault_index) = tokenize(sql);
+    let mut fault = token_fault;
+    let mut fault_at = fault_index;
+    let mut note_fault = |candidate: ScanFault, index: usize, fault: &mut Option<ScanFault>| {
+        if index < fault_at {
+            *fault = Some(candidate);
+            fault_at = index;
+        }
+    };
+
+    let first = word_at(&tokens, 0);
+    if let Some(keyword) = first {
         if matches!(
-            keyword.as_str(),
-            "BEGIN" | "COMMIT" | "END" | "ROLLBACK" | "SAVEPOINT" | "RELEASE"
+            keyword,
+            "begin" | "commit" | "end" | "rollback" | "savepoint" | "release"
         ) {
-            return Err(invalid(
-                "Transaction-control statements are not allowed; use transaction() instead.",
-            ));
+            // Transaction control is the first token, so it precedes any
+            // parameter fault later in the statement.
+            note_fault(
+                ScanFault::Message(format!(
+                    "Transaction control ({}) is not allowed as a statement; use transaction().",
+                    keyword.to_ascii_uppercase()
+                )),
+                0,
+                &mut fault,
+            );
+        }
+    }
+
+    let is_trigger = first == Some("create")
+        && (word_at(&tokens, 1) == Some("trigger")
+            || ((word_at(&tokens, 1) == Some("temp") || word_at(&tokens, 1) == Some("temporary"))
+                && word_at(&tokens, 2) == Some("trigger")));
+
+    let mut saw_token = false;
+    let mut statement_ended = false;
+    let mut in_trigger_body = false;
+    let mut trigger_done = false;
+    let mut case_depth = 0usize;
+    let mut paren_depth = 0i64;
+    for i in 0..tokens.len() {
+        let token = &tokens[i];
+        let prev = if i == 0 { None } else { Some(&tokens[i - 1]) };
+        let next = tokens.get(i + 1);
+        if token.kind == TokenKind::Symbol && token.text == ";" {
+            if !(in_trigger_body && case_depth == 0) {
+                statement_ended = true;
+            }
+            continue;
+        }
+        saw_token = true;
+        if statement_ended {
+            note_fault(
+                ScanFault::Message("Only one SQL statement is allowed.".to_string()),
+                i,
+                &mut fault,
+            );
+            break;
+        }
+        if token.kind == TokenKind::Symbol && token.text == "(" {
+            paren_depth += 1;
+        } else if token.kind == TokenKind::Symbol && token.text == ")" {
+            paren_depth -= 1;
+        }
+        if token.kind != TokenKind::Word {
+            continue;
+        }
+
+        if is_trigger && !in_trigger_body && !trigger_done && token.text == "begin" {
+            // The trigger body's BEGIN: bare (not NEW.begin) at paren
+            // depth 0.
+            if paren_depth == 0 && prev.map(|t| t.text.as_str()) != Some(".") {
+                in_trigger_body = true;
+            }
+            continue;
+        }
+        if !in_trigger_body {
+            continue;
+        }
+        if token.text == "case" {
+            // A CASE expression has a WHEN at the same paren depth
+            // before the next comma/semicolon/FROM; a column or alias
+            // named `case` does not. `t.case` is an identifier.
+            if prev.map(|t| t.text.as_str()) == Some(".") {
+                continue;
+            }
+            let mut depth = 0i64;
+            for ahead in &tokens[i + 1..] {
+                if ahead.kind == TokenKind::Symbol && ahead.text == "(" {
+                    depth += 1;
+                } else if ahead.kind == TokenKind::Symbol && ahead.text == ")" {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                } else if depth == 0 {
+                    if ahead.kind == TokenKind::Word && ahead.text == "when" {
+                        case_depth += 1;
+                        break;
+                    }
+                    if (ahead.kind == TokenKind::Symbol && (ahead.text == "," || ahead.text == ";"))
+                        || (ahead.kind == TokenKind::Word
+                            && (ahead.text == "from" || ahead.text == "end"))
+                    {
+                        break;
+                    }
+                }
+            }
+        } else if token.text == "end" {
+            // Identifiers: NEW.end, SET end = ..., a column named end
+            // in a list (followed by , or ) or an operator). The
+            // trigger's closing END is followed only by ; or end of
+            // input, and a CASE's END closes the innermost CASE.
+            if prev.map(|t| t.text.as_str()) == Some(".")
+                || next.map(|t| t.text.as_str()) == Some("=")
+            {
+                continue;
+            }
+            if case_depth > 0 {
+                case_depth -= 1;
+            } else if next.is_none()
+                || next.is_some_and(|t| t.kind == TokenKind::Symbol && t.text == ";")
+            {
+                in_trigger_body = false;
+                trigger_done = true;
+                statement_ended = true;
+            }
+        }
+        // `begin` inside the body is an identifier (column name), never
+        // a nested block: SQLite trigger bodies do not nest BEGIN...END.
+    }
+    if !saw_token {
+        note_fault(
+            ScanFault::Message("SQL contains no statement.".to_string()),
+            tokens.len(),
+            &mut fault,
+        );
+    }
+    Ok(Scan {
+        param_count,
+        verb: main_verb(&tokens),
+        fault,
+    })
+}
+
+/// Parameter validation, before prepare: scan fault first, then count,
+/// then types. Identical to the TypeScript edition.
+fn validate_params(params: &[SqlValue], scan: &Scan) -> Result<()> {
+    if let Some(fault) = &scan.fault {
+        return Err(match fault {
+            ScanFault::Named => invalid("Named parameters are not supported; use bare ?.")
+                .with_detail("expected", scan.param_count.to_string())
+                .with_detail("actual", params.len().to_string()),
+            ScanFault::Numbered => {
+                invalid("Numbered parameters (?NNN) are not supported; use bare ?.")
+                    .with_detail("expected", scan.param_count.to_string())
+                    .with_detail("actual", params.len().to_string())
+            }
+            ScanFault::Message(message) => invalid(message.clone()),
+        });
+    }
+    if params.len() != scan.param_count {
+        return Err(invalid(format!(
+            "Expected {} parameters, got {}.",
+            scan.param_count,
+            params.len()
+        ))
+        .with_detail("expected", scan.param_count.to_string())
+        .with_detail("actual", params.len().to_string()));
+    }
+    for param in params {
+        if let SqlValue::Real(value) = param {
+            if !value.is_finite() {
+                return Err(invalid("Numeric parameter must be finite."));
+            }
         }
     }
     Ok(())
@@ -584,28 +991,9 @@ fn skip_trivia(bytes: &[u8], mut pos: usize, semicolons: bool) -> usize {
     }
 }
 
-/// First alphabetic keyword, uppercased, skipping leading whitespace and
-/// comments. `None` if the statement starts with anything else (or is
-/// empty/comment-only, which prepare then rejects as empty).
-fn first_keyword(bytes: &[u8]) -> Option<String> {
-    let start = skip_trivia(bytes, 0, false);
-    let mut end = start;
-    while bytes.get(end).is_some_and(|b| b.is_ascii_alphabetic()) {
-        end += 1;
-    }
-    if end == start {
-        return None;
-    }
-    Some(
-        bytes[start..end]
-            .iter()
-            .map(|b| b.to_ascii_uppercase() as char)
-            .collect(),
-    )
-}
-
 /// A prepare tail is acceptable only if it is whitespace, comments and
-/// semicolons — anything else is a second statement.
+/// semicolons — anything else is a second statement. (Backstop; the
+/// scanner normally rejects multi-statement SQL before prepare.)
 fn tail_is_trivia(bytes: &[u8]) -> bool {
     skip_trivia(bytes, 0, true) == bytes.len()
 }
@@ -686,8 +1074,9 @@ impl Pool {
         }
         Err(KianError::new(
             ErrorCode::DataPoolExhausted,
-            "All database pool connections are in use.",
-        ))
+            "All pooled connections are busy.",
+        )
+        .with_remediation("Increase the pool size or finish the open transaction first."))
     }
 
     fn checkin(&self, connection: Connection) {
@@ -734,26 +1123,34 @@ impl Database {
     /// in-memory database shared by the whole pool (unique per
     /// `Database`), gone when the pool closes.
     ///
-    /// Validation, in order: path (non-empty, no NUL), pool size
+    /// Validation, in order: path (non-empty, no NUL, no `file:` URI),
+    /// pool size
     /// (1..=64), busy timeout (0..=2^31-1) — else `data.invalid`.
     pub fn open(path: &str, config: PoolConfig) -> Result<Database> {
         if path.is_empty() || path.contains('\0') {
+            return Err(
+                invalid("Database path must be non-empty and without NUL characters.")
+                    .with_detail("key", "path"),
+            );
+        }
+        if path.len() >= 5 && path[..5].eq_ignore_ascii_case("file:") {
+            // URI paths are not part of the contract (plain file path
+            // or :memory: only); the TypeScript edition rejects them
+            // identically instead of interpreting the URI.
             return Err(invalid(
-                "Invalid database path: path must be a non-empty string without NUL characters.",
+                "Database path must not be a file: URI; use a plain file path or :memory:.",
             )
             .with_detail("key", "path"));
         }
         if !(1..=64).contains(&config.pool_size) {
-            return Err(
-                invalid("Invalid pool size: pool_size must be between 1 and 64.")
-                    .with_detail("key", "poolSize"),
-            );
+            return Err(invalid("poolSize must be an integer between 1 and 64.")
+                .with_detail("key", "poolSize"));
         }
         if !(0..=2_147_483_647).contains(&config.busy_timeout_ms) {
-            return Err(invalid(
-                "Invalid busy timeout: busy_timeout_ms must be between 0 and 2147483647.",
-            )
-            .with_detail("key", "busyTimeoutMs"));
+            return Err(
+                invalid("busyTimeoutMs must be an integer between 0 and 2147483647.")
+                    .with_detail("key", "busyTimeoutMs"),
+            );
         }
 
         let is_memory = path == ":memory:";
@@ -787,6 +1184,7 @@ impl Database {
             flags,
             busy_timeout_ms: config.busy_timeout_ms,
             is_memory,
+            display_path: path.to_string(),
         };
 
         // Eager pool: open every connection now; on failure the already
@@ -890,17 +1288,15 @@ impl Database {
     }
 
     /// Close the pool. Idempotent; afterwards query/execute/transaction
-    /// are `data.closed`. Called re-entrantly from inside a transaction
-    /// on the same thread it is `data.invalid` ("Cannot close database
-    /// inside a transaction.") and the pool stays open. From another
-    /// thread while work is in flight, idle connections close now and
-    /// checked-out ones close as they return.
+    /// are `data.closed`. While any transaction is in flight — on this
+    /// thread or another — close is `data.invalid` ("Cannot close
+    /// database inside a transaction.") and the pool stays open; there
+    /// is no cross-thread carve-out. While plain (non-transaction)
+    /// work is in flight on another thread, idle connections close now
+    /// and checked-out ones close as they return.
     pub fn close(&self) -> Result<()> {
         let mut state = lock(&self.pool.state);
-        if state
-            .transaction_threads
-            .contains(&std::thread::current().id())
-        {
+        if !state.transaction_threads.is_empty() {
             return Err(invalid("Cannot close database inside a transaction."));
         }
         if state.closed {

@@ -6,7 +6,11 @@ import { CapabilityRegistry, KianError } from "@kian/core";
  * Slice 7: data layer I — raw SQL executor over SQLite (node:sqlite, zero
  * npm dependencies), connection pool, transactions with savepoint nesting.
  * SQL stays visible and verbatim; no ORM. Observable behavior matches the
- * Rust edition (kian-data over system libsqlite3).
+ * Rust edition (kian-data over system libsqlite3): validation (scan,
+ * parameter count, parameter types) happens before prepare in both
+ * editions, pool checkout is LIFO in both (so TEMP tables and PRAGMA
+ * settings, which are connection-scoped, behave identically), and
+ * `changes` is reported only for INSERT/UPDATE/DELETE.
  */
 
 export type SqlValue = null | number | bigint | string | Uint8Array;
@@ -39,6 +43,7 @@ const MAX_SAFE = 9007199254740991n;
 const I64_MIN = -(2n ** 63n);
 const I64_MAX = 2n ** 63n - 1n;
 const TX_CONTROL = new Set(["begin", "commit", "end", "rollback", "savepoint", "release"]);
+const CHANGES_VERBS = new Set(["insert", "update", "delete"]);
 
 function invalid(message: string, details?: Record<string, string>): KianError {
   return new KianError("data.invalid", message, details ? { details } : {});
@@ -59,32 +64,47 @@ function mapSqliteError(err: unknown): KianError {
 }
 
 // --- SQL scanning: one statement, bare ? params only ---------------------
+//
+// The same scanner algorithm runs in the Rust edition, so validation
+// faults (empty/multi-statement, transaction control, named/numbered
+// parameters, parameter count, parameter types) are decided identically
+// and always before prepare — a validation fault on a missing table is
+// data.invalid in both editions, never data.query_failed.
+
+type TokenKind = "word" | "literal" | "symbol" | "param";
+interface Token {
+  kind: TokenKind;
+  /** Lowercased word, or the symbol character. */
+  text: string;
+}
+
+type ScanFault =
+  | { kind: "named" }
+  | { kind: "numbered" }
+  | { kind: "message"; message: string };
 
 interface Scan {
   paramCount: number;
-  firstWord: string | undefined;
+  /** Main statement verb (after any WITH ... CTE list), lowercased. */
+  verb: string | undefined;
+  fault: ScanFault | undefined;
 }
 
-/**
- * Validate the statement shape before prepare: non-empty, exactly one
- * statement (CREATE TRIGGER ... BEGIN ... END counts as one), no
- * transaction-control statement, only bare positional ? parameters.
- * Strings, quoted identifiers and comments are skipped.
- */
-function scanSql(sql: unknown): Scan {
-  if (typeof sql !== "string") throw invalid("SQL must be a string.");
-  const words: string[] = [];
+function tokenize(sql: string): {
+  tokens: Token[];
+  paramCount: number;
+  fault: ScanFault | undefined;
+  faultIndex: number;
+} {
+  const tokens: Token[] = [];
   let paramCount = 0;
-  let depth = 0; // BEGIN/CASE..END depth inside a trigger body
-  let statementEnded = false;
-  let sawToken = false;
-  const isTrigger = (): boolean => {
-    const w = words;
-    return (
-      w[0] === "create" &&
-      (w[1] === "trigger" ||
-        ((w[1] === "temp" || w[1] === "temporary") && w[2] === "trigger"))
-    );
+  let fault: ScanFault | undefined;
+  let faultIndex = Number.POSITIVE_INFINITY;
+  const noteFault = (f: ScanFault): void => {
+    if (fault === undefined) {
+      fault = f;
+      faultIndex = tokens.length;
+    }
   };
   let i = 0;
   const n = sql.length;
@@ -110,69 +130,248 @@ function scanSql(sql: unknown): Scan {
           }
         } else i++;
       }
-      if (statementEnded) throw invalid("Only one SQL statement is allowed.");
-      sawToken = true;
+      tokens.push({ kind: "literal", text: "" });
       continue;
     }
     if (c === "[") {
       const end = sql.indexOf("]", i + 1);
       i = end === -1 ? n : end + 1;
-      if (statementEnded) throw invalid("Only one SQL statement is allowed.");
-      sawToken = true;
+      tokens.push({ kind: "literal", text: "" });
       continue;
     }
     if (/\s/.test(c)) {
       i++;
       continue;
     }
-    if (c === ";") {
-      if (depth === 0) statementEnded = true;
-      i++;
-      continue;
-    }
-    if (statementEnded) throw invalid("Only one SQL statement is allowed.");
-    sawToken = true;
     if (c === "?") {
       if (/[0-9]/.test(sql[i + 1] ?? "")) {
-        throw invalid("Numbered parameters (?NNN) are not supported; use bare ?.");
+        noteFault({ kind: "numbered" });
+        i++;
+        while (i < n && /[0-9]/.test(sql[i] as string)) i++;
+      } else {
+        paramCount++;
+        i++;
       }
-      paramCount++;
-      i++;
+      tokens.push({ kind: "param", text: "?" });
       continue;
     }
     if ((c === "@" || c === ":" || c === "$") && /[A-Za-z_]/.test(sql[i + 1] ?? "")) {
-      throw invalid("Named parameters are not supported; use bare ?.");
+      noteFault({ kind: "named" });
+      i++;
+      while (i < n && /[A-Za-z0-9_$]/.test(sql[i] as string)) i++;
+      tokens.push({ kind: "param", text: c });
+      continue;
     }
     if (/[A-Za-z_]/.test(c)) {
       let j = i;
       while (j < n && /[A-Za-z0-9_$]/.test(sql[j] as string)) j++;
-      const word = sql.slice(i, j).toLowerCase();
-      words.push(word);
-      if (isTrigger()) {
-        if (word === "begin" || word === "case") depth++;
-        else if (word === "end" && depth > 0) depth--;
-      }
+      tokens.push({ kind: "word", text: sql.slice(i, j).toLowerCase() });
       i = j;
       continue;
     }
+    if (/[0-9]/.test(c)) {
+      let j = i;
+      while (j < n && /[0-9.]/.test(sql[j] as string)) j++;
+      tokens.push({ kind: "literal", text: "" });
+      i = j;
+      continue;
+    }
+    tokens.push({ kind: "symbol", text: c });
     i++;
   }
-  if (!sawToken) throw invalid("SQL contains no statement.");
-  const first = words[0];
-  if (first !== undefined && TX_CONTROL.has(first)) {
-    throw invalid(
-      `Transaction control (${first.toUpperCase()}) is not allowed as a statement; use transaction().`,
-    );
-  }
-  return { paramCount, firstWord: first };
+  return { tokens, paramCount, fault, faultIndex };
 }
 
-function validateParams(params: readonly SqlValue[] | undefined, expected: number): SqlValue[] {
+function wordAt(tokens: Token[], index: number): string | undefined {
+  const token = tokens[index];
+  return token?.kind === "word" ? token.text : undefined;
+}
+
+function symbolAt(tokens: Token[], index: number): string | undefined {
+  const token = tokens[index];
+  return token?.kind === "symbol" ? token.text : undefined;
+}
+
+/** Index just past the balanced (...) starting at `index`, or -1. */
+function skipParens(tokens: Token[], index: number): number {
+  if (symbolAt(tokens, index) !== "(") return -1;
+  let depth = 0;
+  for (let i = index; i < tokens.length; i++) {
+    const symbol = symbolAt(tokens, i);
+    if (symbol === "(") depth++;
+    else if (symbol === ")") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+/** Main verb: first word, or the word after a WITH ... CTE list. */
+function mainVerb(tokens: Token[]): string | undefined {
+  const first = wordAt(tokens, 0);
+  if (first !== "with") return first;
+  let i = 1;
+  if (wordAt(tokens, i) === "recursive") i++;
+  for (;;) {
+    // CTE name (word or quoted identifier), optional column list.
+    if (tokens[i] === undefined) return undefined;
+    i++;
+    if (symbolAt(tokens, i) === "(") {
+      i = skipParens(tokens, i);
+      if (i === -1) return undefined;
+    }
+    if (wordAt(tokens, i) !== "as") return undefined;
+    i++;
+    if (wordAt(tokens, i) === "materialized") i++;
+    else if (wordAt(tokens, i) === "not" && wordAt(tokens, i + 1) === "materialized") i += 2;
+    i = skipParens(tokens, i);
+    if (i === -1) return undefined;
+    if (symbolAt(tokens, i) === ",") {
+      i++;
+      continue;
+    }
+    return wordAt(tokens, i);
+  }
+}
+
+/**
+ * Validate the statement shape before prepare: no NUL, non-empty,
+ * exactly one statement (CREATE TRIGGER ... BEGIN ... END counts as
+ * one; columns named begin/end inside the body are identifiers, not
+ * keywords), no transaction-control statement, only bare positional ?
+ * parameters. Strings, quoted identifiers and comments are skipped.
+ * The first fault in scan order wins.
+ */
+function scanSql(sql: unknown): Scan {
+  if (typeof sql !== "string") throw invalid("SQL must be a string.");
+  if (sql.includes("\0")) throw invalid("SQL must not contain NUL characters.");
+  const { tokens, paramCount, fault: tokenFault, faultIndex } = tokenize(sql);
+  let fault = tokenFault;
+  let faultAt = faultIndex;
+  const noteFault = (f: ScanFault, index: number): void => {
+    if (index < faultAt) {
+      fault = f;
+      faultAt = index;
+    }
+  };
+
+  const first = wordAt(tokens, 0);
+  if (first !== undefined && TX_CONTROL.has(first)) {
+    // Transaction control is the first token, so it precedes any
+    // parameter fault later in the statement.
+    noteFault(
+      {
+        kind: "message",
+        message: `Transaction control (${first.toUpperCase()}) is not allowed as a statement; use transaction().`,
+      },
+      0,
+    );
+  }
+
+  const isTrigger =
+    first === "create" &&
+    (wordAt(tokens, 1) === "trigger" ||
+      ((wordAt(tokens, 1) === "temp" || wordAt(tokens, 1) === "temporary") &&
+        wordAt(tokens, 2) === "trigger"));
+
+  let sawToken = false;
+  let statementEnded = false;
+  let inTriggerBody = false;
+  let triggerDone = false;
+  let caseDepth = 0;
+  let parenDepth = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i] as Token;
+    const prev = tokens[i - 1];
+    const next = tokens[i + 1];
+    if (token.kind === "symbol" && token.text === ";") {
+      if (!(inTriggerBody && caseDepth === 0)) statementEnded = true;
+      continue;
+    }
+    sawToken = true;
+    if (statementEnded) {
+      noteFault({ kind: "message", message: "Only one SQL statement is allowed." }, i);
+      break;
+    }
+    if (token.kind === "symbol" && token.text === "(") parenDepth++;
+    else if (token.kind === "symbol" && token.text === ")") parenDepth--;
+    if (token.kind !== "word") continue;
+
+    if (isTrigger && !inTriggerBody && !triggerDone && token.text === "begin") {
+      // The trigger body's BEGIN: bare (not NEW.begin) at paren depth 0.
+      if (parenDepth === 0 && prev?.text !== ".") inTriggerBody = true;
+      continue;
+    }
+    if (!inTriggerBody) continue;
+    if (token.text === "case") {
+      // A CASE expression has a WHEN at the same paren depth before the
+      // next comma/semicolon/FROM; a column or alias named `case` does
+      // not. `t.case` is an identifier.
+      if (prev?.text === ".") continue;
+      let depth = 0;
+      for (let j = i + 1; j < tokens.length; j++) {
+        const ahead = tokens[j] as Token;
+        if (ahead.kind === "symbol" && ahead.text === "(") depth++;
+        else if (ahead.kind === "symbol" && ahead.text === ")") {
+          if (depth === 0) break;
+          depth--;
+        } else if (depth === 0) {
+          if (ahead.kind === "word" && ahead.text === "when") {
+            caseDepth++;
+            break;
+          }
+          if (
+            (ahead.kind === "symbol" && (ahead.text === "," || ahead.text === ";")) ||
+            (ahead.kind === "word" && (ahead.text === "from" || ahead.text === "end"))
+          ) {
+            break;
+          }
+        }
+      }
+    } else if (token.text === "end") {
+      // Identifiers: NEW.end, SET end = ..., a column named end in a
+      // list (followed by , or ) or an operator). The trigger's closing
+      // END is followed only by ; or end of input, and a CASE's END
+      // closes the innermost CASE.
+      if (prev?.text === "." || next?.text === "=") continue;
+      if (caseDepth > 0) {
+        caseDepth--;
+      } else if (next === undefined || (next.kind === "symbol" && next.text === ";")) {
+        inTriggerBody = false;
+        triggerDone = true;
+        statementEnded = true;
+      }
+    }
+    // `begin` inside the body is an identifier (column name), never a
+    // nested block: SQLite trigger bodies do not nest BEGIN...END.
+  }
+  if (!sawToken) {
+    noteFault({ kind: "message", message: "SQL contains no statement." }, tokens.length);
+  }
+  return { paramCount, verb: mainVerb(tokens), fault };
+}
+
+function validateParams(
+  params: readonly SqlValue[] | undefined,
+  scan: Scan,
+): SqlValue[] {
   const list = params ?? [];
   if (!Array.isArray(list)) throw invalid("Parameters must be an array.");
-  if (list.length !== expected) {
-    throw invalid(`Expected ${expected} parameters, got ${list.length}.`, {
-      expected: String(expected),
+  if (scan.fault !== undefined) {
+    if (scan.fault.kind === "named" || scan.fault.kind === "numbered") {
+      throw invalid(
+        scan.fault.kind === "named"
+          ? "Named parameters are not supported; use bare ?."
+          : "Numbered parameters (?NNN) are not supported; use bare ?.",
+        { expected: String(scan.paramCount), actual: String(list.length) },
+      );
+    }
+    throw invalid(scan.fault.message);
+  }
+  if (list.length !== scan.paramCount) {
+    throw invalid(`Expected ${scan.paramCount} parameters, got ${list.length}.`, {
+      expected: String(scan.paramCount),
       actual: String(list.length),
     });
   }
@@ -195,6 +394,21 @@ function validateParams(params: readonly SqlValue[] | undefined, expected: numbe
   return list;
 }
 
+/** Integer-valued numbers within i64 bind as INTEGER (via BigInt), so
+ * typeof(?) is 'integer' exactly like the Rust edition; -0 binds as 0.
+ * Other finite numbers bind as REAL. */
+function bindValue(value: SqlValue): SqlValue {
+  if (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= -9223372036854775808 &&
+    value < 9223372036854775808
+  ) {
+    return BigInt(value);
+  }
+  return value;
+}
+
 function readValue(value: unknown): SqlValue {
   if (typeof value === "bigint") {
     return value >= -MAX_SAFE && value <= MAX_SAFE ? Number(value) : value;
@@ -204,9 +418,83 @@ function readValue(value: unknown): SqlValue {
 
 // --- Connection / pool ----------------------------------------------------
 
+interface PoolSpec {
+  /** What DatabaseSync opens (a plain path, or the internal memory URI). */
+  target: string;
+  /** The user-facing path, for error details. */
+  path: string;
+  isMemory: boolean;
+  poolSize: number;
+  busyTimeoutMs: number;
+}
+
 interface PooledConnection {
   db: DatabaseSync;
-  busy: boolean;
+}
+
+/** Format a pragma readback value the way the Rust edition formats it. */
+function formatReadback(value: unknown): string {
+  if (value === undefined || value === null) return "None";
+  if (typeof value === "string") return `Some(Text(${JSON.stringify(value)}))`;
+  if (typeof value === "bigint") return `Some(Integer(${value}))`;
+  if (typeof value === "number") {
+    return Number.isInteger(value) ? `Some(Integer(${value}))` : `Some(Real(${value}))`;
+  }
+  return `Some(${String(value)})`;
+}
+
+function openConnection(spec: PoolSpec): PooledConnection {
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(spec.target);
+  } catch (err) {
+    const mapped = mapSqliteError(err);
+    throw new KianError("data.open_failed", mapped.message, {
+      cause: err,
+      details: { sqliteCode: mapped.details.sqliteCode ?? "1", path: spec.path },
+    });
+  }
+  try {
+    // Per-connection pragmas, verified by reading them back (the Rust
+    // edition does the same); any failure is data.open_failed and the
+    // half-open connection is closed, never leaked into the pool.
+    const setAndExpect = (setSql: string, readSql: string, wanted: unknown, what: string): void => {
+      db.exec(setSql);
+      const row = db.prepare(readSql).get() as Record<string, unknown> | undefined;
+      const got = row === undefined ? undefined : Object.values(row)[0];
+      if (got !== wanted) {
+        throw new KianError(
+          "data.open_failed",
+          `Could not enable ${what} (got ${formatReadback(got)}).`,
+          { details: { sqliteCode: "0", path: spec.path } },
+        );
+      }
+    };
+    setAndExpect("PRAGMA foreign_keys = ON", "PRAGMA foreign_keys", 1, "foreign_keys");
+    setAndExpect(
+      `PRAGMA busy_timeout = ${spec.busyTimeoutMs}`,
+      "PRAGMA busy_timeout",
+      spec.busyTimeoutMs,
+      "busy_timeout",
+    );
+    if (!spec.isMemory) {
+      setAndExpect("PRAGMA journal_mode = WAL", "PRAGMA journal_mode", "wal", "journal_mode=WAL");
+      setAndExpect("PRAGMA synchronous = NORMAL", "PRAGMA synchronous", 1, "synchronous=NORMAL");
+    }
+  } catch (err) {
+    try {
+      db.close();
+    } catch {
+      // best effort; the open failure below is the real error
+    }
+    if (err instanceof KianError) throw err;
+    const mapped = mapSqliteError(err);
+    throw new KianError("data.open_failed", mapped.message, {
+      cause: err,
+      details: { sqliteCode: mapped.details.sqliteCode ?? "1", path: spec.path },
+    });
+  }
+  return { db };
 }
 
 class Connection {
@@ -218,10 +506,10 @@ class Connection {
   private prepare(sql: string, params: readonly SqlValue[] | undefined): {
     stmt: StatementSync;
     bound: SqlValue[];
-    firstWord: string | undefined;
+    verb: string | undefined;
   } {
-    const { paramCount, firstWord } = scanSql(sql);
-    const bound = validateParams(params, paramCount);
+    const scan = scanSql(sql);
+    const bound = validateParams(params, scan).map(bindValue);
     let stmt: StatementSync;
     try {
       stmt = this.#pooled.db.prepare(sql);
@@ -229,7 +517,7 @@ class Connection {
       throw mapSqliteError(err);
     }
     stmt.setReadBigInts(true);
-    return { stmt, bound, firstWord };
+    return { stmt, bound, verb: scan.verb };
   }
 
   query(sql: string, params?: readonly SqlValue[]): Row[] {
@@ -253,17 +541,16 @@ class Connection {
   }
 
   execute(sql: string, params?: readonly SqlValue[]): ExecuteResult {
-    const { stmt, bound, firstWord } = this.prepare(sql, params);
+    const { stmt, bound, verb } = this.prepare(sql, params);
     try {
       const result = stmt.run(...(bound as never[]));
-      // node:sqlite reports the connection's stale change count for
-      // read-only statements; the contract (and Rust's sqlite3_stmt_readonly
-      // gate) says execute(SELECT) changes 0. A statement returning columns
-      // whose verb is not a writing verb is read-only for this purpose.
-      const writing = ["insert", "update", "delete", "replace"].includes(firstWord ?? "");
-      const readOnly = !writing && stmt.columns().length > 0;
+      // `changes` is defined only for INSERT/UPDATE/DELETE (including
+      // WITH ... INSERT/UPDATE/DELETE ... RETURNING); every other
+      // statement (SELECT, PRAGMA, DDL, EXPLAIN, REPLACE, ...) reports
+      // 0, never the connection's stale count. Same in the Rust edition.
+      const changes = verb !== undefined && CHANGES_VERBS.has(verb) ? Number(result.changes) : 0;
       return {
-        changes: readOnly ? 0 : Number(result.changes),
+        changes,
         lastInsertRowid: readValue(
           typeof result.lastInsertRowid === "number"
             ? BigInt(result.lastInsertRowid)
@@ -291,15 +578,31 @@ export interface Transaction {
   transaction<T>(fn: (tx: Transaction) => T): T;
 }
 
+/** Validity of one transaction facade; children die with their parent. */
+interface FacadeState {
+  valid: boolean;
+  parent: FacadeState | undefined;
+}
+
+function facadeAlive(state: FacadeState): boolean {
+  return state.valid && (state.parent === undefined || facadeAlive(state.parent));
+}
+
 export class Database {
-  readonly #pool: PooledConnection[];
+  readonly #spec: PoolSpec;
+  /** Idle connections as a stack: checkout pops, checkin pushes (LIFO,
+   * like the Rust edition), so consecutive calls reuse one connection
+   * and connection-scoped state (TEMP tables, PRAGMAs) is identical. */
+  readonly #idle: PooledConnection[];
+  #total: number;
   #closed = false;
   #inTransaction = 0;
   #savepointSeq = 0;
-  #roundRobin = 0;
 
-  constructor(pool: PooledConnection[]) {
-    this.#pool = pool;
+  constructor(spec: PoolSpec, idle: PooledConnection[]) {
+    this.#spec = spec;
+    this.#idle = idle;
+    this.#total = idle.length;
   }
 
   get closed(): boolean {
@@ -311,28 +614,42 @@ export class Database {
   }
 
   #checkout(): PooledConnection {
-    for (let k = 0; k < this.#pool.length; k++) {
-      const conn = this.#pool[(this.#roundRobin + k) % this.#pool.length] as PooledConnection;
-      if (!conn.busy) {
-        conn.busy = true;
-        this.#roundRobin = (this.#roundRobin + k + 1) % this.#pool.length;
-        return conn;
-      }
+    this.#assertOpen();
+    const idle = this.#idle.pop();
+    if (idle !== undefined) return idle;
+    if (this.#total < this.#spec.poolSize) {
+      // A previously discarded connection is replaced on demand.
+      const fresh = openConnection(this.#spec);
+      this.#total++;
+      return fresh;
     }
-    throw new KianError(
-      "data.pool_exhausted",
-      "All pooled connections are busy.",
-      { remediation: "Increase poolSize or finish the open transaction first." },
-    );
+    throw new KianError("data.pool_exhausted", "All pooled connections are busy.", {
+      remediation: "Increase the pool size or finish the open transaction first.",
+    });
+  }
+
+  #checkin(pooled: PooledConnection): void {
+    if (this.#closed || pooled.db.isTransaction) {
+      // Closed pool, or a connection left mid-transaction (failed
+      // COMMIT/ROLLBACK): discard it; checkout replaces it on demand.
+      // A dirty connection never returns to the pool.
+      this.#total--;
+      try {
+        pooled.db.close();
+      } catch {
+        // best effort
+      }
+    } else {
+      this.#idle.push(pooled);
+    }
   }
 
   #withConnection<T>(fn: (conn: Connection) => T): T {
-    this.#assertOpen();
     const pooled = this.#checkout();
     try {
       return fn(new Connection(pooled));
     } finally {
-      pooled.busy = false;
+      this.#checkin(pooled);
     }
   }
 
@@ -357,28 +674,37 @@ export class Database {
     const pooled = this.#checkout();
     const conn = new Connection(pooled);
     this.#inTransaction++;
+    const state: FacadeState = { valid: true, parent: undefined };
     try {
       conn.execRaw(`BEGIN ${mode.toUpperCase()}`);
       let result: T;
       try {
-        result = fn(this.#txFacade(conn));
+        result = fn(this.#txFacade(conn, state));
+        // The facade dies with the fn, before commit/rollback, so a
+        // stored handle (or an async continuation) cannot write later.
+        state.valid = false;
+        if (isThenable(result)) {
+          throw invalid("Transaction function must be synchronous; it returned a promise.");
+        }
       } catch (err) {
+        state.valid = false;
         this.#rollbackQuiet(conn);
         throw err;
       }
-      if (
-        result !== null &&
-        (typeof result === "object" || typeof result === "function") &&
-        typeof (result as { then?: unknown }).then === "function"
-      ) {
+      try {
+        conn.execRaw("COMMIT");
+      } catch (err) {
+        // e.g. a deferred foreign-key constraint: the transaction may
+        // still be open; roll back, then surface the commit error. If
+        // rollback also fails, #checkin discards the dirty connection.
         this.#rollbackQuiet(conn);
-        throw invalid("Transaction function must be synchronous; it returned a promise.");
+        throw err;
       }
-      conn.execRaw("COMMIT");
       return result;
     } finally {
+      state.valid = false;
       this.#inTransaction--;
-      pooled.busy = false;
+      this.#checkin(pooled);
     }
   }
 
@@ -390,19 +716,42 @@ export class Database {
     }
   }
 
-  #txFacade(conn: Connection): Transaction {
+  #assertFacade(state: FacadeState): void {
+    if (this.#closed) throw new KianError("data.closed", "Database is closed.");
+    if (!facadeAlive(state)) {
+      throw invalid("Transaction handle is no longer valid.");
+    }
+  }
+
+  #txFacade(conn: Connection, state: FacadeState): Transaction {
     const db = this;
     return {
-      query: (sql, params) => conn.query(sql, params),
-      queryOne: (sql, params) => conn.queryOne(sql, params),
-      execute: (sql, params) => conn.execute(sql, params),
+      query: (sql, params) => {
+        db.#assertFacade(state);
+        return conn.query(sql, params);
+      },
+      queryOne: (sql, params) => {
+        db.#assertFacade(state);
+        return conn.queryOne(sql, params);
+      },
+      execute: (sql, params) => {
+        db.#assertFacade(state);
+        return conn.execute(sql, params);
+      },
       transaction<T>(fn: (tx: Transaction) => T): T {
+        db.#assertFacade(state);
         const name = `kian_sp_${++db.#savepointSeq}`;
         conn.execRaw(`SAVEPOINT ${name}`);
+        const innerState: FacadeState = { valid: true, parent: state };
         let result: T;
         try {
-          result = fn(db.#txFacade(conn));
+          result = fn(db.#txFacade(conn, innerState));
+          innerState.valid = false;
+          if (isThenable(result)) {
+            throw invalid("Transaction function must be synchronous; it returned a promise.");
+          }
         } catch (err) {
+          innerState.valid = false;
           try {
             conn.execRaw(`ROLLBACK TO ${name}`);
             conn.execRaw(`RELEASE ${name}`);
@@ -411,20 +760,17 @@ export class Database {
           }
           throw err;
         }
-        if (
-          result !== null &&
-          (typeof result === "object" || typeof result === "function") &&
-          typeof (result as { then?: unknown }).then === "function"
-        ) {
+        try {
+          conn.execRaw(`RELEASE ${name}`);
+        } catch (err) {
           try {
             conn.execRaw(`ROLLBACK TO ${name}`);
             conn.execRaw(`RELEASE ${name}`);
           } catch {
-            // Never mask.
+            // Never mask the release error.
           }
-          throw invalid("Transaction function must be synchronous; it returned a promise.");
+          throw err;
         }
-        conn.execRaw(`RELEASE ${name}`);
         return result;
       },
     };
@@ -436,7 +782,9 @@ export class Database {
       throw invalid("Cannot close database inside a transaction.");
     }
     this.#closed = true;
-    for (const pooled of this.#pool) {
+    const idle = this.#idle.splice(0);
+    this.#total -= idle.length;
+    for (const pooled of idle) {
       try {
         pooled.db.close();
       } catch {
@@ -446,44 +794,62 @@ export class Database {
   }
 }
 
+/** Thenable check; a throwing `then` getter propagates (the caller rolls
+ * back and rethrows it, like any other throw from the fn). */
+function isThenable(result: unknown): boolean {
+  return (
+    result !== null &&
+    (typeof result === "object" || typeof result === "function") &&
+    typeof (result as { then?: unknown }).then === "function"
+  );
+}
+
 export function openDatabase(options: OpenDatabaseOptions): Database {
   const { path } = options ?? ({} as OpenDatabaseOptions);
   const poolSize = options?.poolSize ?? 4;
   const busyTimeoutMs = options?.busyTimeoutMs ?? 5000;
   if (typeof path !== "string" || path.length === 0 || path.includes("\0")) {
-    throw invalid("Database path must be a non-empty string without NUL bytes.");
+    throw invalid("Database path must be non-empty and without NUL characters.", {
+      key: "path",
+    });
+  }
+  if (/^file:/i.test(path)) {
+    // URI paths are not part of the contract (plain file path or
+    // :memory: only); the Rust edition rejects them identically.
+    throw invalid("Database path must not be a file: URI; use a plain file path or :memory:.", {
+      key: "path",
+    });
   }
   if (!Number.isInteger(poolSize) || poolSize < 1 || poolSize > 64) {
-    throw invalid("poolSize must be an integer between 1 and 64.");
+    throw invalid("poolSize must be an integer between 1 and 64.", { key: "poolSize" });
   }
   if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 2147483647) {
-    throw invalid("busyTimeoutMs must be an integer between 0 and 2147483647.");
+    throw invalid("busyTimeoutMs must be an integer between 0 and 2147483647.", {
+      key: "busyTimeoutMs",
+    });
   }
   const isMemory = path === ":memory:";
-  const target = isMemory
-    ? `file:kian-${randomBytes(8).toString("hex")}?mode=memory&cache=shared`
-    : path;
-  const pool: PooledConnection[] = [];
+  const spec: PoolSpec = {
+    target: isMemory
+      ? `file:kian-${randomBytes(8).toString("hex")}?mode=memory&cache=shared`
+      : path,
+    path,
+    isMemory,
+    poolSize,
+    busyTimeoutMs,
+  };
+  const idle: PooledConnection[] = [];
   try {
-    for (let k = 0; k < poolSize; k++) {
-      const db = new DatabaseSync(target);
-      db.exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${busyTimeoutMs};`);
-      if (!isMemory) db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-      pool.push({ db, busy: false });
-    }
+    for (let k = 0; k < poolSize; k++) idle.push(openConnection(spec));
   } catch (err) {
-    for (const pooled of pool) {
+    for (const pooled of idle) {
       try {
         pooled.db.close();
       } catch {
         // best effort
       }
     }
-    const mapped = mapSqliteError(err);
-    throw new KianError("data.open_failed", mapped.message, {
-      cause: err,
-      details: { ...mapped.details, path },
-    });
+    throw err;
   }
-  return new Database(pool);
+  return new Database(spec, idle);
 }

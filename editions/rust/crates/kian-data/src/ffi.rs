@@ -61,10 +61,7 @@ extern "C" {
     ) -> c_int;
     pub fn sqlite3_step(stmt: *mut sqlite3_stmt) -> c_int;
     pub fn sqlite3_finalize(stmt: *mut sqlite3_stmt) -> c_int;
-    pub fn sqlite3_stmt_readonly(stmt: *mut sqlite3_stmt) -> c_int;
 
-    pub fn sqlite3_bind_parameter_count(stmt: *mut sqlite3_stmt) -> c_int;
-    pub fn sqlite3_bind_parameter_name(stmt: *mut sqlite3_stmt, index: c_int) -> *const c_char;
     pub fn sqlite3_bind_null(stmt: *mut sqlite3_stmt, index: c_int) -> c_int;
     pub fn sqlite3_bind_int64(stmt: *mut sqlite3_stmt, index: c_int, value: i64) -> c_int;
     pub fn sqlite3_bind_double(stmt: *mut sqlite3_stmt, index: c_int, value: f64) -> c_int;

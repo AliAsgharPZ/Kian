@@ -38,8 +38,16 @@ connection is `data.pool_exhausted`, never a deadlock. SQLite failures
 carry the verbatim message plus `details.sqliteCode` (extended code);
 constraints are `data.constraint` (409). `close()` is idempotent, use
 after close is `data.closed`, closing inside a transaction is
-`data.invalid`. `DATA_CAPABILITIES` = `data.sql`, `data.sqlite` via
-`register_data_capabilities`. 14 data tests, 104 tests total.
+`data.invalid` — including from another thread while a transaction is
+in flight (no carve-out). Parity rules (FireFox re-review): `changes`
+counts direct INSERT/UPDATE/DELETE only (0 for SELECT/PRAGMA/DDL/
+EXPLAIN/REPLACE, never stale, trigger/FK-cascade side effects not
+counted), pool checkout is LIFO (TEMP tables and PRAGMAs are
+connection-scoped), validation (scan/count/types) runs before prepare,
+`file:` URI paths are rejected, pragma settings are read back at open,
+and a connection left mid-transaction is discarded, never repooled.
+`DATA_CAPABILITIES` = `data.sql`, `data.sqlite` via
+`register_data_capabilities`. 24 data tests, 114 tests total.
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `Profile::{Development,Test,Production}` (default development) with

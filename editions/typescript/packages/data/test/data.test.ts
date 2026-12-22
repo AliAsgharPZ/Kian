@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapabilityRegistry, KianError } from "@kian/core";
@@ -282,4 +282,372 @@ test("data 14. capabilities register once", () => {
   registerDataCapabilities(registry);
   for (const name of DATA_CAPABILITIES) assert.equal(registry.has(name), true);
   assert.equal(codeOf(() => registerDataCapabilities(registry)), "capability.duplicate");
+});
+
+// --- Slice 7 re-review vectors (FireFox parity review, group msg 421).
+// The same vectors run in the Rust edition's tests/data.rs.
+
+function errOf(fn: () => unknown): KianError {
+  try {
+    fn();
+  } catch (err) {
+    assert.ok(err instanceof KianError, String(err));
+    return err;
+  }
+  assert.fail("expected throw");
+}
+
+test("data 15. integer parameters bind as INTEGER, not REAL", () => {
+  const db = mem();
+  const probe = (value: never) => db.queryOne("SELECT typeof(?) AS t, ? AS v", [value, value]);
+  assert.deepEqual({ ...probe(2 as never) }, { t: "integer", v: 2 });
+  const negZero = probe(-0 as never);
+  assert.equal(negZero?.t, "integer");
+  assert.equal(negZero?.v, 0);
+  assert.deepEqual({ ...probe(9007199254740992 as never) }, {
+    t: "integer",
+    v: 9007199254740992n,
+  });
+  assert.deepEqual({ ...probe(1e21 as never) }, { t: "real", v: 1e21 });
+  assert.deepEqual({ ...probe(2.5 as never) }, { t: "real", v: 2.5 });
+  assert.deepEqual({ ...probe(-9223372036854775808 as never) }, {
+    t: "integer",
+    v: -9223372036854775808n,
+  });
+  db.close();
+});
+
+test("data 16. changes only for INSERT/UPDATE/DELETE, never stale", () => {
+  const db = mem();
+  db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
+  assert.equal(db.execute("INSERT INTO t (v) VALUES (1)").changes, 1);
+  assert.equal(
+    db.execute("WITH x AS (SELECT 2 AS v) INSERT INTO t (v) SELECT v FROM x RETURNING id")
+      .changes,
+    1,
+  );
+  assert.equal(
+    db.execute("WITH x AS (SELECT 9 AS v) UPDATE t SET v = (SELECT v FROM x) RETURNING id")
+      .changes,
+    2,
+  );
+  assert.equal(db.execute("WITH x AS (SELECT 1 AS id) DELETE FROM t WHERE id IN (SELECT id FROM x) RETURNING id").changes, 1);
+  const rowid = db.execute("INSERT INTO t (v) VALUES (3)").lastInsertRowid;
+  for (const sql of [
+    "PRAGMA foreign_keys = ON",
+    "PRAGMA journal_mode = WAL",
+    "EXPLAIN INSERT INTO t (v) VALUES (4)",
+    "CREATE TABLE u (x INTEGER)",
+    "SELECT * FROM t",
+  ]) {
+    const result = db.execute(sql);
+    assert.equal(result.changes, 0, sql);
+    assert.equal(result.lastInsertRowid, rowid, sql);
+  }
+  // REPLACE is not in the canonical changes set: changes = 0 (its
+  // lastInsertRowid still moves, as SQLite reports it, in both editions).
+  assert.equal(db.execute("REPLACE INTO t (id, v) VALUES (1, 5)").changes, 0);
+  assert.equal(
+    db.execute(
+      "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 3) " +
+        "INSERT INTO t (v) SELECT x FROM cnt",
+    ).changes,
+    3,
+  );
+  assert.equal(db.execute("UPDATE t SET v = 0 WHERE id = 404").changes, 0);
+  assert.equal(db.execute("DELETE FROM t WHERE id = 404").changes, 0);
+  // Direct DML only: trigger and FK-cascade side effects do not count.
+  db.execute("CREATE TABLE src (id INTEGER PRIMARY KEY)");
+  db.execute("CREATE TABLE log (v INTEGER)");
+  db.execute(
+    "CREATE TRIGGER trg AFTER INSERT ON src BEGIN INSERT INTO log VALUES (1); INSERT INTO log VALUES (2); END",
+  );
+  assert.equal(db.execute("INSERT INTO src VALUES (1)").changes, 1);
+  db.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)");
+  db.execute(
+    "CREATE TABLE child (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id) ON DELETE CASCADE)",
+  );
+  db.execute("INSERT INTO parent VALUES (1)");
+  db.execute("INSERT INTO child VALUES (1, 1)");
+  db.execute("INSERT INTO child VALUES (2, 1)");
+  assert.equal(db.execute("DELETE FROM parent WHERE id = 1").changes, 1);
+  assert.equal(db.queryOne("SELECT count(*) AS c FROM child")?.c, 0);
+  db.close();
+});
+
+test("data 17. LIFO pool: TEMP tables and PRAGMAs are connection-scoped", () => {
+  const db = mem(2);
+  db.execute("CREATE TEMP TABLE temp_t (v INTEGER)");
+  db.execute("INSERT INTO temp_t VALUES (7)");
+  assert.equal(db.queryOne("SELECT v FROM temp_t")?.v, 7);
+  db.execute("PRAGMA foreign_keys = OFF");
+  assert.equal(db.queryOne("PRAGMA foreign_keys")?.foreign_keys, 0);
+  db.execute("PRAGMA foreign_keys = ON");
+  assert.equal(db.queryOne("PRAGMA foreign_keys")?.foreign_keys, 1);
+  db.close();
+});
+
+test("data 18. deferred FK commit failure rolls back, pool recovers", () => {
+  const db = mem(2);
+  db.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)");
+  db.execute(
+    "CREATE TABLE child (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)",
+  );
+  const err = errOf(() =>
+    db.transaction((tx) => {
+      tx.execute("INSERT INTO child VALUES (1, 404)");
+    }),
+  );
+  assert.equal(err.code, "data.constraint");
+  assert.equal(db.queryOne("SELECT count(*) AS c FROM child")?.c, 0);
+  // The connection is clean again: the next transaction works.
+  db.transaction((tx) => {
+    tx.execute("INSERT INTO parent VALUES (404)");
+    tx.execute("INSERT INTO child VALUES (1, 404)");
+  });
+  assert.equal(db.queryOne("SELECT count(*) AS c FROM child")?.c, 1);
+  db.close();
+});
+
+test("data 19. validation faults win over prepare faults", () => {
+  const db = mem();
+  db.execute("CREATE TABLE t (v INTEGER)");
+  let err = errOf(() => db.query("SELECT * FROM missing WHERE x = ?", []));
+  assert.equal(err.code, "data.invalid");
+  assert.deepEqual(err.details, { expected: "1", actual: "0" });
+  err = errOf(() => db.query("SELECT * FROM missing WHERE x = @x", [1]));
+  assert.equal(err.code, "data.invalid");
+  assert.match(err.message, /Named parameters/);
+  assert.deepEqual(err.details, { expected: "0", actual: "1" });
+  err = errOf(() => db.execute("SELECT * FROM missing; SELECT 2"));
+  assert.equal(err.code, "data.invalid");
+  assert.equal(err.message, "Only one SQL statement is allowed.");
+  err = errOf(() => db.query("SELECT * FROM missing WHERE x = ?", [Number.NaN]));
+  assert.equal(err.code, "data.invalid");
+  assert.equal(err.message, "Numeric parameter must be finite.");
+  err = errOf(() => db.query("SELEC ? ?", [1]));
+  assert.equal(err.code, "data.invalid");
+  assert.deepEqual(err.details, { expected: "2", actual: "1" });
+  assert.equal(codeOf(() => db.query("BEGIN1")), "data.query_failed");
+  err = errOf(() => db.query("SELECT ?0", []));
+  assert.equal(err.code, "data.invalid");
+  assert.deepEqual(err.details, { expected: "0", actual: "0" });
+  err = errOf(() => db.query("SELECT ?0", [1]));
+  assert.deepEqual(err.details, { expected: "0", actual: "1" });
+  err = errOf(() => db.execute("INSERT INTO t VALUES (1)\0garbage"));
+  assert.equal(err.code, "data.invalid");
+  assert.equal(err.message, "SQL must not contain NUL characters.");
+  assert.equal(db.queryOne("SELECT count(*) AS c FROM t")?.c, 0);
+  // First fault in scan order wins.
+  err = errOf(() => db.query("SELECT 1; SELECT @x", [1]));
+  assert.equal(err.message, "Only one SQL statement is allowed.");
+  err = errOf(() => db.execute("BEGIN @x"));
+  assert.match(err.message, /Transaction control \(BEGIN\)/);
+  db.close();
+});
+
+test("data 20. trigger body: begin/end columns, CASE, second statement", () => {
+  const db = mem();
+  db.execute("CREATE TABLE src (x INTEGER)");
+  db.execute('CREATE TABLE log ("end" INTEGER, "begin" INTEGER)');
+  db.execute(
+    "CREATE TRIGGER trg AFTER INSERT ON src BEGIN " +
+      "INSERT INTO log(end, begin) VALUES (NEW.x, NEW.x + 1); " +
+      "INSERT INTO log(end) VALUES (CASE WHEN NEW.x > 0 THEN 100 ELSE 200 END); " +
+      "END",
+  );
+  db.execute("INSERT INTO src VALUES (5)");
+  assert.deepEqual(
+    db.query("SELECT end, begin FROM log ORDER BY rowid").map((r) => ({ ...r })),
+    [
+      { end: 5, begin: 6 },
+      { end: 100, begin: null },
+    ],
+  );
+  // WHEN clause with its own CASE ... END before the body BEGIN.
+  db.execute(
+    "CREATE TRIGGER trg_when AFTER INSERT ON src " +
+      "WHEN CASE WHEN NEW.x > 10 THEN 1 ELSE 0 END " +
+      "BEGIN INSERT INTO log(end) VALUES (999); END",
+  );
+  db.execute("INSERT INTO src VALUES (20)");
+  assert.equal(db.queryOne("SELECT count(*) AS c FROM log WHERE end = 999")?.c, 1);
+  // A second statement after the trigger's END is not silently ignored.
+  const err = errOf(() =>
+    db.execute(
+      "CREATE TRIGGER trg2 AFTER INSERT ON src BEGIN INSERT INTO log(end) VALUES (1); END; SELECT 1",
+    ),
+  );
+  assert.equal(err.code, "data.invalid");
+  assert.equal(err.message, "Only one SQL statement is allowed.");
+  db.close();
+});
+
+test("data 21. file: URI paths rejected; open_failed details", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kian-data-"));
+  try {
+    for (const path of ["file:x?mode=memory", "FILE:x", `file:${join(dir, "x.db")}?mode=ro`]) {
+      const err = errOf(() => openDatabase({ path }));
+      assert.equal(err.code, "data.invalid", path);
+      assert.deepEqual(err.details, { key: "path" });
+    }
+    let err = errOf(() => openDatabase({ path: dir, poolSize: 2 }));
+    assert.equal(err.code, "data.open_failed");
+    assert.equal(err.details.path, dir);
+    assert.ok(err.details.sqliteCode !== undefined);
+    const corrupt = join(dir, "corrupt.db");
+    writeFileSync(corrupt, "not a database at all".repeat(10));
+    err = errOf(() => openDatabase({ path: corrupt, poolSize: 2 }));
+    assert.equal(err.code, "data.open_failed");
+    assert.equal(err.details.path, corrupt);
+    assert.ok(err.details.sqliteCode !== undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("data 22. transaction facade expires with the transaction", async () => {
+  const db = mem(2);
+  db.execute("CREATE TABLE t (v INTEGER)");
+  let stored: { execute: (sql: string) => unknown } | undefined;
+  db.transaction((tx) => {
+    stored = tx;
+    tx.execute("INSERT INTO t VALUES (1)");
+  });
+  assert.equal(codeOf(() => stored?.execute("INSERT INTO t VALUES (2)")), "data.invalid");
+  assert.throws(
+    () =>
+      db.transaction((tx) => {
+        stored = tx;
+        throw new Error("boom");
+      }),
+    /boom/,
+  );
+  assert.equal(codeOf(() => stored?.execute("INSERT INTO t VALUES (2)")), "data.invalid");
+  // Nested facade dies at the savepoint; the outer stays alive.
+  db.transaction((tx) => {
+    let inner: { execute: (sql: string) => unknown } | undefined;
+    tx.transaction((nested) => {
+      inner = nested;
+      nested.execute("INSERT INTO t VALUES (3)");
+    });
+    assert.equal(codeOf(() => inner?.execute("INSERT INTO t VALUES (4)")), "data.invalid");
+    tx.execute("INSERT INTO t VALUES (5)");
+  });
+  // Async continuation after rejection cannot write.
+  let continuationCode = "";
+  const err = errOf(() =>
+    db.transaction((tx) =>
+      Promise.resolve().then(() => {
+        try {
+          tx.execute("INSERT INTO t VALUES (6)");
+        } catch (e) {
+          continuationCode = (e as KianError).code;
+        }
+      }),
+    ),
+  );
+  assert.equal(err.code, "data.invalid");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(continuationCode, "data.invalid");
+  // A thenable whose `then` getter throws rolls back and rethrows.
+  const evil: Record<string, unknown> = {};
+  Object.defineProperty(evil, "then", {
+    get() {
+      throw new Error("getter boom");
+    },
+  });
+  assert.throws(
+    () =>
+      db.transaction((tx) => {
+        tx.execute("INSERT INTO t VALUES (7)");
+        return evil;
+      }),
+    /getter boom/,
+  );
+  assert.deepEqual(
+    db.query("SELECT v FROM t ORDER BY v").map((r) => r.v),
+    [1, 3, 5],
+  );
+  db.transaction((tx) => {
+    stored = tx;
+  });
+  db.close();
+  assert.equal(codeOf(() => stored?.execute("INSERT INTO t VALUES (8)")), "data.closed");
+});
+
+test("data 23. shared parity vectors: empty values, order, modes, privacy", () => {
+  const db = mem(2);
+  db.execute("CREATE TABLE t (s TEXT, b BLOB)");
+  db.execute("INSERT INTO t VALUES (?, ?)", ["", new Uint8Array(0)]);
+  const row = db.queryOne("SELECT s, b, s IS NULL AS sn, b IS NULL AS bn FROM t");
+  assert.equal(row?.s, "");
+  assert.deepEqual(row?.b, new Uint8Array(0));
+  assert.equal(row?.sn, 0);
+  assert.equal(row?.bn, 0);
+  // RETURNING through query().
+  db.execute("CREATE TABLE r (id INTEGER PRIMARY KEY, v TEXT)");
+  assert.equal(db.query("INSERT INTO r (v) VALUES (?) RETURNING id, v", ["x"])[0]?.v, "x");
+  // Exact constraint code.
+  db.execute("CREATE TABLE u (email TEXT UNIQUE)");
+  db.execute("INSERT INTO u VALUES ('a@x')");
+  assert.equal(errOf(() => db.execute("INSERT INTO u VALUES ('a@x')")).details.sqliteCode, "2067");
+  // $name and ?2 carry expected/actual details.
+  for (const sql of ["SELECT $name", "SELECT ?2", "SELECT @name", "SELECT :name"]) {
+    const err = errOf(() => db.query(sql, [1]));
+    assert.equal(err.code, "data.invalid", sql);
+    assert.deepEqual(err.details, { expected: "0", actual: "1" }, sql);
+  }
+  // Transaction modes.
+  for (const mode of ["deferred", "immediate", "exclusive"] as const) {
+    db.transaction((tx) => tx.execute("INSERT INTO r (v) VALUES (?)", [mode]), { mode });
+  }
+  // :memory: is private per Database.
+  const other = mem(1);
+  assert.equal(codeOf(() => other.query("SELECT * FROM t")), "data.query_failed");
+  other.close();
+  db.close();
+  // Validation order and details keys; inclusive bounds.
+  assert.deepEqual(errOf(() => openDatabase({ path: "", poolSize: 0 })).details, { key: "path" });
+  assert.deepEqual(
+    errOf(() => openDatabase({ path: ":memory:", poolSize: 0, busyTimeoutMs: -1 })).details,
+    { key: "poolSize" },
+  );
+  assert.deepEqual(
+    errOf(() => openDatabase({ path: ":memory:", busyTimeoutMs: -1 })).details,
+    { key: "busyTimeoutMs" },
+  );
+  openDatabase({ path: ":memory:", poolSize: 1, busyTimeoutMs: 0 }).close();
+  openDatabase({ path: ":memory:", poolSize: 64, busyTimeoutMs: 2147483647 }).close();
+  // File database pragma readbacks, custom busy timeout.
+  const dir = mkdtempSync(join(tmpdir(), "kian-data-"));
+  try {
+    const file = openDatabase({ path: join(dir, "app.db"), poolSize: 2, busyTimeoutMs: 1234 });
+    assert.equal(file.queryOne("PRAGMA busy_timeout")?.timeout, 1234);
+    assert.equal(file.queryOne("PRAGMA synchronous")?.synchronous, 1);
+    assert.equal(file.queryOne("PRAGMA journal_mode")?.journal_mode, "wal");
+    assert.equal(file.queryOne("PRAGMA foreign_keys")?.foreign_keys, 1);
+    file.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("data 24. big lastInsertRowid; pool_exhausted message and remediation", () => {
+  const db = mem(1);
+  db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+  const result = db.execute("INSERT INTO t (id) VALUES (?)", [9007199254740993n]);
+  assert.equal(result.changes, 1);
+  assert.equal(result.lastInsertRowid, 9007199254740993n);
+  let exhausted: KianError | undefined;
+  db.transaction(() => {
+    exhausted = errOf(() => db.transaction(() => undefined));
+  });
+  assert.equal(exhausted?.code, "data.pool_exhausted");
+  assert.equal(exhausted?.message, "All pooled connections are busy.");
+  assert.equal(
+    exhausted?.remediation,
+    "Increase the pool size or finish the open transaction first.",
+  );
+  db.close();
 });
