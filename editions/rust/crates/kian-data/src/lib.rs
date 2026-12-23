@@ -928,13 +928,21 @@ fn scan_sql(sql: &str) -> Result<Scan> {
             // named end) — a bare identifier named end, not a closer.
             // A CASE/trigger closing END follows a complete
             // expression.
-            // by/like/glob/regexp/match/escape are themselves valid
-            // column names (THEN by END closes the CASE), so they put
-            // end in operand position only in their operator form,
+            // by/like/glob/regexp/match are themselves valid column
+            // names (THEN by END closes the CASE), so they put end
+            // in operand position only in their operator form,
             // decided by the token before them:
             // ORDER/GROUP/PARTITION/INDEXED BY end, <operand> [NOT]
-            // LIKE/GLOB/REGEXP/MATCH end, <pattern> ESCAPE end. THEN
-            // NOT like END still closes (NOT's operand is like).
+            // LIKE/GLOB/REGEXP/MATCH end, <pattern> ESCAPE end,
+            // <operand> COLLATE end. THEN NOT like END still closes
+            // (NOT's operand is like). When the token before is
+            // itself one of like/glob/regexp/match/escape/collate,
+            // decide by the token before that: by LIKE like END /
+            // '1%' ESCAPE like END / 'a' COLLATE like END have like
+            // as pattern/escape-char/collation name, so END closes;
+            // like LIKE end / escape LIKE end have the first word
+            // as the operand column, so end is the pattern.
+            // JOIN end / UPDATE end name a table.
             let prev_prev = if i < 2 { None } else { Some(&tokens[i - 2]) };
             let operand_end = |token: Option<&Token>| match token {
                 Some(token) => match token.kind {
@@ -961,9 +969,20 @@ fn scan_sql(sql: &str) -> Result<Scan> {
                             | "limit"
                             | "from"
                             | "into"
+                            | "join"
+                            | "update"
                     ),
                 },
                 None => false,
+            };
+            let operator_word = |token: Option<&Token>| {
+                token.is_some_and(|t| {
+                    t.kind == TokenKind::Word
+                        && matches!(
+                            t.text.as_str(),
+                            "like" | "glob" | "regexp" | "match" | "escape" | "collate"
+                        )
+                })
             };
             let operator_form = match prev {
                 Some(token) if token.kind == TokenKind::Word => match token.text.as_str() {
@@ -973,13 +992,24 @@ fn scan_sql(sql: &str) -> Result<Scan> {
                             Some("order" | "group" | "partition" | "indexed")
                         ) && prev_prev.is_some_and(|t| t.kind == TokenKind::Word)
                     }
-                    "like" | "glob" | "regexp" | "match" => {
-                        operand_end(prev_prev)
-                            || (prev_prev
-                                .is_some_and(|t| t.kind == TokenKind::Word && t.text == "not")
-                                && operand_end(if i < 3 { None } else { Some(&tokens[i - 3]) }))
+                    _ if operator_word(prev) => {
+                        if operator_word(prev_prev) {
+                            !(operand_end(if i < 3 { None } else { Some(&tokens[i - 3]) })
+                                || (i >= 3
+                                    && tokens[i - 3].kind == TokenKind::Word
+                                    && tokens[i - 3].text == "not"
+                                    && operand_end(if i < 4 {
+                                        None
+                                    } else {
+                                        Some(&tokens[i - 4])
+                                    })))
+                        } else {
+                            operand_end(prev_prev)
+                                || (prev_prev
+                                    .is_some_and(|t| t.kind == TokenKind::Word && t.text == "not")
+                                    && operand_end(if i < 3 { None } else { Some(&tokens[i - 3]) }))
+                        }
                     }
-                    "escape" => operand_end(prev_prev),
                     _ => false,
                 },
                 _ => false,
@@ -1007,6 +1037,8 @@ fn scan_sql(sql: &str) -> Result<Scan> {
                             | "limit"
                             | "from"
                             | "into"
+                            | "join"
+                            | "update"
                     ),
                     Some(token) if token.kind == TokenKind::Symbol => {
                         matches!(

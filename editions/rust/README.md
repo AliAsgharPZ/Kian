@@ -47,12 +47,14 @@ REPLACE reports 0 while its `last_insert_rowid` still moves), pool checkout is L
 connection-scoped), validation (scan/count/types) runs before prepare,
 `file:` URI paths are rejected, pragma settings are read back at open,
 and a connection left mid-transaction is discarded, never repooled.
-Scanner parity (Amendments 2–3): a BOM is skipped at any token start,
+Scanner parity (Amendments 2–4): a BOM is skipped at any token start,
 $-start named parameters (`$$`, `@$`, `:$`) are rejected like any
 named parameter, and columns named `by`/`like`/`glob`/`regexp`/
-`match` inside a trigger CASE do not swallow the next statement.
+`match` inside a trigger CASE — including as the pattern or
+escape-char right before the CASE-closing END — do not swallow the
+next statement.
 `DATA_CAPABILITIES` = `data.sql`, `data.sqlite` via
-`register_data_capabilities`. 26 data tests, 116 tests total.
+`register_data_capabilities`. 27 data tests, 117 tests total.
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `Profile::{Development,Test,Production}` (default development) with

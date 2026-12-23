@@ -374,12 +374,19 @@ function scanSql(sql: unknown): Scan {
       // SELECT end, x > end, FROM end / INTO end (table named end) —
       // a bare identifier named end, not a closer. A CASE/trigger
       // closing END follows a complete expression.
-      // by/like/glob/regexp/match/escape are themselves valid column
-      // names (THEN by END closes the CASE), so they put end in
-      // operand position only in their operator form, decided by
-      // the token before them: ORDER/GROUP/PARTITION/INDEXED BY end,
-      // <operand> [NOT] LIKE/GLOB/REGEXP/MATCH end, <pattern> ESCAPE
-      // end. THEN NOT like END still closes (NOT's operand is like).
+      // by/like/glob/regexp/match are themselves valid column names
+      // (THEN by END closes the CASE), so they put end in operand
+      // position only in their operator form, decided by the token
+      // before them: ORDER/GROUP/PARTITION/INDEXED BY end, <operand>
+      // [NOT] LIKE/GLOB/REGEXP/MATCH end, <pattern> ESCAPE end,
+      // <operand> COLLATE end. THEN NOT like END still closes (NOT's
+      // operand is like). When the token before is itself one of
+      // like/glob/regexp/match/escape/collate, decide by the token
+      // before that: by LIKE like END / '1%' ESCAPE like END /
+      // 'a' COLLATE like END have like as pattern/escape-char/
+      // collation name, so END closes; like LIKE end / escape LIKE
+      // end have the first word as the operand column, so end is
+      // the pattern. JOIN end / UPDATE end name a table.
       const prevPrev = tokens[i - 2];
       const operandEnd = (token: Token | undefined): boolean =>
         token !== undefined &&
@@ -390,19 +397,28 @@ function scanSql(sql: unknown): Scan {
             ![
               "then", "else", "when", "case", "select", "where", "and",
               "or", "not", "on", "having", "distinct", "as", "is", "in",
-              "between", "limit", "from", "into",
+              "between", "limit", "from", "into", "join", "update",
             ].includes(token.text)));
+      const operatorWords = [
+        "like", "glob", "regexp", "match", "escape", "collate",
+      ];
       const operatorForm =
         prev?.kind === "word" &&
         ((prev.text === "by" &&
           prevPrev?.kind === "word" &&
           ["order", "group", "partition", "indexed"].includes(prevPrev.text)) ||
-          (["like", "glob", "regexp", "match"].includes(prev.text) &&
-            (operandEnd(prevPrev) ||
-              (prevPrev?.kind === "word" &&
-                prevPrev.text === "not" &&
-                operandEnd(tokens[i - 3])))) ||
-          (prev.text === "escape" && operandEnd(prevPrev)));
+          (operatorWords.includes(prev.text) &&
+            (prevPrev?.kind === "word" && operatorWords.includes(prevPrev.text)
+              ? !(
+                  operandEnd(tokens[i - 3]) ||
+                  (tokens[i - 3]?.kind === "word" &&
+                    tokens[i - 3]?.text === "not" &&
+                    operandEnd(tokens[i - 4]))
+                )
+              : operandEnd(prevPrev) ||
+                (prevPrev?.kind === "word" &&
+                  prevPrev.text === "not" &&
+                  operandEnd(tokens[i - 3])))));
       if (
         operatorForm ||
         (prev !== undefined &&
@@ -410,7 +426,7 @@ function scanSql(sql: unknown): Scan {
             [
               "then", "else", "when", "case", "select", "where", "and",
               "or", "not", "on", "having", "distinct", "as", "is", "in",
-              "between", "limit", "from", "into",
+              "between", "limit", "from", "into", "join", "update",
             ].includes(prev.text)) ||
             (prev.kind === "symbol" && "(,=<>+-*/%&|!~".includes(prev.text))))
       ) {

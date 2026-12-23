@@ -38,11 +38,12 @@ connection-scoped), validation (scan/count/types) runs before prepare,
 `file:` URI paths are rejected, pragma settings are read back at open, a
 failed COMMIT/ROLLBACK discards the dirty connection, and a transaction
 handle expires with its transaction (`data.invalid`, or `data.closed`
-after close). Scanner parity (Amendments 2–3): a BOM is skipped at any
+after close). Scanner parity (Amendments 2–4): a BOM is skipped at any
 token start, $-start named parameters (`$$`, `@$`, `:$`) are rejected
 like any named parameter, and columns named `by`/`like`/`glob`/
-`regexp`/`match` inside a trigger CASE do not swallow the next
-statement. 120 tests total (94 core + 26 data).
+`regexp`/`match` inside a trigger CASE — including as the pattern or
+escape-char right before the CASE-closing END — do not swallow the
+next statement. 121 tests total (94 core + 27 data).
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `profile: "development" | "test" | "production"` (default development)

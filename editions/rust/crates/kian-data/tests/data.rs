@@ -1461,3 +1461,85 @@ fn amendment3_bom_any_token_dollar_params_by_like_columns() {
     );
     db2.close().expect("close db2");
 }
+
+#[test]
+fn amendment4_like_glob_column_as_pattern_escape_before_case_end() {
+    let db = memory(2);
+    db.execute("CREATE TABLE src (x INTEGER)", &[])
+        .expect("src");
+    db.execute("CREATE TABLE log (v)", &[]).expect("log");
+    db.execute(
+        "CREATE TABLE vals (\"by\" TEXT, \"like\" TEXT, \"glob\" TEXT, \"end\" TEXT)",
+        &[],
+    )
+    .expect("vals");
+    db.execute("INSERT INTO vals VALUES ('1x', '!', '1*', 'a%')", &[])
+        .expect("vals row");
+    db.execute("CREATE TABLE \"end\" (x INTEGER)", &[])
+        .expect("end table");
+    db.execute("INSERT INTO \"end\" VALUES (70)", &[])
+        .expect("end 70");
+    // A like/glob column as the pattern or escape-char right before
+    // the CASE-closing END: that END closes the CASE (it is not the
+    // pattern), so the next trigger statement is not swallowed.
+    // like LIKE end keeps end as the pattern; COLLATE end / JOIN end
+    // / UPDATE end keep end as the collation/table name.
+    db.execute(
+        "CREATE TRIGGER trg_a4 AFTER INSERT ON src BEGIN \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by LIKE '1%' ESCAPE like END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by LIKE like END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by NOT LIKE like END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by GLOB glob END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN 'a' COLLATE nocase END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN 'a' COLLATE end END FROM vals; \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN like LIKE end END FROM vals; \
+         INSERT INTO log(v) SELECT x FROM vals JOIN end ON end.x = 70; \
+         UPDATE end SET x = 71; \
+         INSERT INTO log(v) SELECT x FROM end; \
+         INSERT INTO log(v) VALUES (99); END",
+        &[],
+    )
+    .expect("trg_a4");
+    db.execute("INSERT INTO src VALUES (1)", &[])
+        .expect("src 1");
+    let logged: Vec<Option<SqlValue>> = db
+        .query("SELECT v FROM log ORDER BY rowid", &[])
+        .expect("log rows")
+        .iter()
+        .map(|row| row.get("v").cloned())
+        .collect();
+    assert_eq!(
+        logged,
+        vec![
+            Some(SqlValue::Integer(1)),
+            Some(SqlValue::Integer(0)),
+            Some(SqlValue::Integer(1)),
+            Some(SqlValue::Integer(1)),
+            Some(text("a")),
+            Some(text("a")),
+            Some(SqlValue::Integer(0)),
+            Some(SqlValue::Integer(70)),
+            Some(SqlValue::Integer(71)),
+            Some(SqlValue::Integer(99)),
+        ]
+    );
+    // A second statement after such a trigger is rejected, not
+    // silently swallowed (identical in both editions).
+    let error = err(db.execute(
+        "CREATE TRIGGER trg_a4x AFTER INSERT ON src BEGIN \
+         INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by LIKE '1%' ESCAPE like END FROM vals; \
+         INSERT INTO log(v) VALUES (123); END; \
+         INSERT INTO log(v) VALUES (124)",
+        &[],
+    ));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.message, "Only one SQL statement is allowed.");
+    let logged: Vec<Option<SqlValue>> = db
+        .query("SELECT v FROM log ORDER BY rowid", &[])
+        .expect("log rows after")
+        .iter()
+        .map(|row| row.get("v").cloned())
+        .collect();
+    assert_eq!(logged[logged.len() - 1], Some(SqlValue::Integer(99)));
+    db.close().expect("close");
+}

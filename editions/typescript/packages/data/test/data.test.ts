@@ -852,3 +852,56 @@ test("data 26. Amendment 3: BOM at any token, $-params, by/like columns", () => 
   );
   db2.close();
 });
+
+test("data 27. Amendment 4: like/glob column as pattern/escape before CASE END", () => {
+  const db = mem();
+  db.execute("CREATE TABLE src (x INTEGER)");
+  db.execute("CREATE TABLE log (v)");
+  db.execute(
+    'CREATE TABLE vals ("by" TEXT, "like" TEXT, "glob" TEXT, "end" TEXT)',
+  );
+  db.execute("INSERT INTO vals VALUES ('1x', '!', '1*', 'a%')");
+  db.execute('CREATE TABLE "end" (x INTEGER)');
+  db.execute('INSERT INTO "end" VALUES (70)');
+  // A like/glob column as the pattern or escape-char right before the
+  // CASE-closing END: that END closes the CASE (it is not the pattern),
+  // so the next trigger statement is not swallowed. like LIKE end
+  // keeps end as the pattern; COLLATE end / JOIN end / UPDATE end
+  // keep end as the collation/table name.
+  db.execute(
+    "CREATE TRIGGER trg_a4 AFTER INSERT ON src BEGIN " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by LIKE '1%' ESCAPE like END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by LIKE like END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by NOT LIKE like END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by GLOB glob END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN 'a' COLLATE nocase END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN 'a' COLLATE end END FROM vals; " +
+      "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN like LIKE end END FROM vals; " +
+      "INSERT INTO log(v) SELECT x FROM vals JOIN end ON end.x = 70; " +
+      "UPDATE end SET x = 71; " +
+      "INSERT INTO log(v) SELECT x FROM end; " +
+      "INSERT INTO log(v) VALUES (99); END",
+  );
+  db.execute("INSERT INTO src VALUES (1)");
+  assert.deepEqual(
+    db.query("SELECT v FROM log ORDER BY rowid").map((r) => r.v),
+    [1, 0, 1, 1, "a", "a", 0, 70, 71, 99],
+  );
+  // A second statement after such a trigger is rejected, not
+  // silently swallowed (identical in both editions).
+  const err = errOf(() =>
+    db.execute(
+      "CREATE TRIGGER trg_a4x AFTER INSERT ON src BEGIN " +
+        "INSERT INTO log(v) SELECT CASE WHEN NEW.x > 0 THEN by LIKE '1%' ESCAPE like END FROM vals; " +
+        "INSERT INTO log(v) VALUES (123); END; " +
+        "INSERT INTO log(v) VALUES (124)",
+    ),
+  );
+  assert.equal(err.code, "data.invalid");
+  assert.equal(err.message, "Only one SQL statement is allowed.");
+  assert.deepEqual(
+    db.query("SELECT v FROM log ORDER BY rowid").map((r) => r.v).slice(-1),
+    [99],
+  );
+  db.close();
+});
