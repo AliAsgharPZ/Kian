@@ -43,7 +43,12 @@ token start, $-start named parameters (`$$`, `@$`, `:$`) are rejected
 like any named parameter, and columns named `by`/`like`/`glob`/
 `regexp`/`match` inside a trigger CASE — including as the pattern or
 escape-char right before the CASE-closing END — do not swallow the
-next statement. 121 tests total (94 core + 27 data).
+next statement. Known residual (identical in both editions, false
+rejection, no divergence): valid SQLite forms where the pattern itself
+is a column named `like`/`glob` followed by `ESCAPE end`
+(`by LIKE like ESCAPE end END`) or a chained LIKE
+(`by LIKE like LIKE end END`) inside a trigger CASE are currently
+rejected with `data.invalid` in both editions. 121 tests total (94 core + 27 data).
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `profile: "development" | "test" | "production"` (default development)
