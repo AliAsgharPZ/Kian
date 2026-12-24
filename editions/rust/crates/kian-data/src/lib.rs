@@ -1,9 +1,9 @@
-//! Kian data layer (Rust edition), slice 7: a synchronous SQL executor on
-//! SQLite. Zero external crates: FFI goes directly to the system
-//! `libsqlite3` (a documented host facility; see `build.rs` for how it is
-//! located). `unsafe` is confined to this crate; `kian-core` keeps
-//! `#![forbid(unsafe_code)]` and is the only dependency (errors and the
-//! capability registry).
+//! Kian data layer (Rust edition), slices 7-8: a synchronous SQL executor
+//! on SQLite, plus migrations. Zero external crates: FFI goes directly to
+//! the system `libsqlite3` (a documented host facility; see `build.rs`
+//! for how it is located). `unsafe` is confined to this crate;
+//! `kian-core` keeps `#![forbid(unsafe_code)]` and is the only dependency
+//! (errors and the capability registry).
 //!
 //! Observable behavior matches the TypeScript edition's `@kian/data`:
 //! one statement per call, bare positional `?` parameters only (named
@@ -32,7 +32,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Capabilities this crate provides; register with
 /// [`register_data_capabilities`].
-pub const DATA_CAPABILITIES: [&str; 2] = ["data.sql", "data.sqlite"];
+pub const DATA_CAPABILITIES: [&str; 3] = ["data.sql", "data.sqlite", "data.migrations"];
 
 /// Register [`DATA_CAPABILITIES`] as supported. A duplicate registration
 /// is the core registry's `capability.duplicate`, unchanged.
@@ -111,6 +111,22 @@ pub struct ExecuteResult {
     pub changes: i64,
     /// Rowid of the most recent successful INSERT on that connection.
     pub last_insert_rowid: i64,
+}
+
+/// One migration for [`Database::migrate`]: a stable `id` and the SQL
+/// statements to run, in order, in its own immediate transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Migration {
+    pub id: String,
+    pub statements: Vec<String>,
+}
+
+/// Result of [`Database::migrate`]: ids applied by this call and ids
+/// already applied before it, each in supplied-list order.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MigrationResult {
+    pub applied: Vec<String>,
+    pub skipped: Vec<String>,
 }
 
 /// Transaction locking mode for [`Database::transaction`].
@@ -1470,8 +1486,71 @@ impl Database {
         result
     }
 
-    /// Close the pool. Idempotent; afterwards query/execute/transaction
-    /// are `data.closed`. While any transaction is in flight — on this
+    /// Apply `migrations` in supplied order, skipping ones already
+    /// recorded in the `_kian_migrations` tracking table
+    /// (`id TEXT PRIMARY KEY, seq INTEGER NOT NULL`; `seq` is the
+    /// migration's 1-based position in the supplied list at apply time).
+    ///
+    /// The list is validated before any database write and before the
+    /// closed check (an invalid list creates no tracking table); the
+    /// first defect in list order wins, and within one migration the
+    /// order is id grammar, duplicate id, then statements. After
+    /// validation the tracking table is ensured and the applied ids are
+    /// read: an applied id absent from the list is `data.invalid`
+    /// before anything new is applied. Each new migration runs in its
+    /// own immediate transaction — its statements in order through the
+    /// slice-7 executor (no parameters), then the tracking insert, then
+    /// commit — so a failing migration rolls back fully, its original
+    /// error propagates unchanged, earlier migrations stay applied and
+    /// later ones are not attempted. An empty list is valid: it creates
+    /// the tracking table and applies/skips nothing. A closed database
+    /// with a valid list is `data.closed`.
+    pub fn migrate(&self, migrations: &[Migration]) -> Result<MigrationResult> {
+        validate_migrations(migrations)?;
+
+        self.execute(
+            "CREATE TABLE IF NOT EXISTS _kian_migrations(id TEXT PRIMARY KEY, seq INTEGER NOT NULL)",
+            &[],
+        )?;
+        let rows = self.query("SELECT id FROM _kian_migrations ORDER BY seq, rowid", &[])?;
+        let mut already_applied: Vec<String> = Vec::with_capacity(rows.len());
+        for row in &rows {
+            if let Some(SqlValue::Text(id)) = row.get("id") {
+                already_applied.push(id.clone());
+            }
+        }
+        for id in &already_applied {
+            if !migrations.iter().any(|migration| &migration.id == id) {
+                return Err(invalid("Applied migration is not in the migration list.")
+                    .with_detail("key", "id")
+                    .with_detail("migration", id.clone()));
+            }
+        }
+
+        let mut result = MigrationResult::default();
+        for (index, migration) in migrations.iter().enumerate() {
+            if already_applied.contains(&migration.id) {
+                result.skipped.push(migration.id.clone());
+                continue;
+            }
+            let seq = (index + 1) as i64;
+            self.transaction(TransactionMode::Immediate, |tx| {
+                for statement in &migration.statements {
+                    tx.execute(statement, &[])?;
+                }
+                tx.execute(
+                    "INSERT INTO _kian_migrations (id, seq) VALUES (?, ?)",
+                    &[SqlValue::Text(migration.id.clone()), SqlValue::Integer(seq)],
+                )?;
+                Ok(())
+            })?;
+            result.applied.push(migration.id.clone());
+        }
+        Ok(result)
+    }
+
+    /// Close the pool. Idempotent; afterwards query/execute/transaction/
+    /// migrate are `data.closed`. While any transaction is in flight — on this
     /// thread or another — close is `data.invalid` ("Cannot close
     /// database inside a transaction.") and the pool stays open; there
     /// is no cross-thread carve-out. While plain (non-transaction)
@@ -1496,6 +1575,41 @@ impl Database {
     pub fn is_closed(&self) -> bool {
         lock(&self.pool.state).closed
     }
+}
+
+/// Migration list validation for [`Database::migrate`], identical to the
+/// TypeScript edition: first defect in list order wins; within one
+/// migration, id grammar, then duplicate, then statements.
+fn validate_migrations(migrations: &[Migration]) -> Result<()> {
+    let mut seen: Vec<&str> = Vec::with_capacity(migrations.len());
+    for migration in migrations {
+        if !is_valid_migration_id(&migration.id) {
+            return Err(invalid("Migration id is invalid.").with_detail("key", "id"));
+        }
+        if seen.contains(&migration.id.as_str()) {
+            return Err(invalid("Migration ids must be unique.").with_detail("key", "id"));
+        }
+        seen.push(&migration.id);
+        if migration.statements.is_empty() {
+            return Err(invalid("Migration statements must be a non-empty list.")
+                .with_detail("key", "statements"));
+        }
+    }
+    Ok(())
+}
+
+/// Id grammar `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` (1..=128 chars).
+fn is_valid_migration_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 {
+        return false;
+    }
+    if !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 // ---------------------------------------------------------------------------

@@ -28,7 +28,13 @@ return, rollback on throw, async fn rejected; nesting = savepoints; pool
 exhaustion is `data.pool_exhausted`, never a deadlock). Structured codes
 `data.invalid`/`data.open_failed`/`data.query_failed`/`data.constraint`
 (409)/`data.closed`/`data.pool_exhausted` in the complete status mapping;
-capabilities `data.sql` + `data.sqlite` via `registerDataCapabilities`.
+capabilities `data.sql` + `data.sqlite` + `data.migrations` via
+`registerDataCapabilities`. Migrations (slice 8):
+`db.migrate([{id, statements}])` applies in list order, each new migration
+in its own immediate transaction recorded in `_kian_migrations(id, seq)`,
+already-applied ids are skipped, an applied id missing from the list is
+`data.invalid`, and a failing migration rolls back fully while earlier
+ones stay applied; returns `{applied, skipped}` in list order.
 Parity rules (FireFox re-review): integer parameters bind as INTEGER,
 `changes` counts direct INSERT/UPDATE/DELETE only (0 for SELECT/PRAGMA/
 DDL/EXPLAIN/REPLACE/VALUES, never stale, trigger/FK-cascade side effects
@@ -48,7 +54,7 @@ rejection, no divergence): valid SQLite forms where the pattern itself
 is a column named `like`/`glob` followed by `ESCAPE end`
 (`by LIKE like ESCAPE end END`) or a chained LIKE
 (`by LIKE like LIKE end END`) inside a trigger CASE are currently
-rejected with `data.invalid` in both editions. 121 tests total (94 core + 27 data).
+rejected with `data.invalid` in both editions. 125 tests total (94 core + 31 data).
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `profile: "development" | "test" | "production"` (default development)

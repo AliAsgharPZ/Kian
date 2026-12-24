@@ -6,7 +6,8 @@
 
 use kian_core::{builtin_registry, ErrorCode, KianError};
 use kian_data::{
-    register_data_capabilities, Database, PoolConfig, SqlValue, TransactionMode, DATA_CAPABILITIES,
+    register_data_capabilities, Database, Migration, PoolConfig, SqlValue, TransactionMode,
+    DATA_CAPABILITIES,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -571,12 +572,16 @@ fn close_is_idempotent_and_use_after_close_is_data_closed() {
 
 #[test]
 fn capability_registration() {
-    assert_eq!(DATA_CAPABILITIES, ["data.sql", "data.sqlite"]);
+    assert_eq!(
+        DATA_CAPABILITIES,
+        ["data.sql", "data.sqlite", "data.migrations"]
+    );
     let mut registry = builtin_registry();
     assert!(!registry.has("data.sql"));
     register_data_capabilities(&mut registry).expect("register");
     assert!(registry.has("data.sql"));
     assert!(registry.has("data.sqlite"));
+    assert!(registry.has("data.migrations"));
     registry.require("data.sql").expect("require");
     let error = err(register_data_capabilities(&mut registry));
     assert_eq!(error.code, ErrorCode::CapabilityDuplicate);
@@ -1542,4 +1547,254 @@ fn amendment4_like_glob_column_as_pattern_escape_before_case_end() {
         .collect();
     assert_eq!(logged[logged.len() - 1], Some(SqlValue::Integer(99)));
     db.close().expect("close");
+}
+
+// --- Slice 8 vectors (migrations; same list as the TypeScript edition):
+// apply two, rerun skips, incremental third, failing migration rolls
+// back, invalid/duplicate id, empty statements, unknown applied id,
+// empty list, closed database, capability registration.
+
+fn migration(id: &str, statements: &[&str]) -> Migration {
+    Migration {
+        id: id.to_string(),
+        statements: statements.iter().map(|sql| sql.to_string()).collect(),
+    }
+}
+
+fn applied_rows(db: &Database) -> Vec<(Option<SqlValue>, Option<SqlValue>)> {
+    db.query("SELECT id, seq FROM _kian_migrations ORDER BY seq", &[])
+        .expect("tracking rows")
+        .iter()
+        .map(|row| (row.get("id").cloned(), row.get("seq").cloned()))
+        .collect()
+}
+
+#[test]
+fn migrations_apply_rerun_skip_and_incremental() {
+    let db = memory(2);
+    let first_two = [
+        migration(
+            "001_create_users",
+            &["CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)"],
+        ),
+        migration(
+            "002_seed_users",
+            &[
+                "INSERT INTO users (name) VALUES ('ali')",
+                "CREATE TABLE posts (id INTEGER PRIMARY KEY)",
+            ],
+        ),
+    ];
+    let result = db.migrate(&first_two).expect("apply two");
+    assert_eq!(result.applied, ["001_create_users", "002_seed_users"]);
+    assert!(result.skipped.is_empty());
+    // Table + insert are visible; tracking rows carry seq 1/2.
+    let row = db
+        .query_one("SELECT name FROM users", &[])
+        .expect("users")
+        .expect("seeded row");
+    assert_eq!(row.get("name"), Some(&text("ali")));
+    assert_eq!(
+        applied_rows(&db),
+        vec![
+            (Some(text("001_create_users")), Some(SqlValue::Integer(1))),
+            (Some(text("002_seed_users")), Some(SqlValue::Integer(2))),
+        ]
+    );
+
+    // Re-running the same list applies nothing.
+    let result = db.migrate(&first_two).expect("rerun");
+    assert!(result.applied.is_empty());
+    assert_eq!(result.skipped, ["001_create_users", "002_seed_users"]);
+
+    // Incremental: only the new third migration applies (seq 3).
+    let three = [
+        first_two[0].clone(),
+        first_two[1].clone(),
+        migration(
+            "003_add_email",
+            &["ALTER TABLE users ADD COLUMN email TEXT"],
+        ),
+    ];
+    let result = db.migrate(&three).expect("incremental third");
+    assert_eq!(result.applied, ["003_add_email"]);
+    assert_eq!(result.skipped, ["001_create_users", "002_seed_users"]);
+    assert_eq!(
+        applied_rows(&db)[2],
+        (Some(text("003_add_email")), Some(SqlValue::Integer(3)))
+    );
+    db.execute("INSERT INTO users (name, email) VALUES ('a', 'a@x')", &[])
+        .expect("email column exists");
+}
+
+#[test]
+fn migrations_failing_second_rolls_back_first_stays_third_not_attempted() {
+    let db = memory(2);
+    let error = err(db.migrate(&[
+        migration("001_ok", &["CREATE TABLE ok_t (x INTEGER)"]),
+        migration(
+            "002_bad",
+            &[
+                "CREATE TABLE bad_t (x INTEGER)",
+                "INSERT INTO bad_t VALUES (1)",
+                "INSERT INTO missing_t VALUES (1)",
+            ],
+        ),
+        migration("003_never", &["CREATE TABLE never_t (x INTEGER)"]),
+    ]));
+    // The original executor error propagates unchanged.
+    assert_eq!(error.code, ErrorCode::DataQueryFailed);
+    assert_eq!(error.message, "no such table: missing_t");
+    // First stays applied; the failing migration's DDL/DML and tracking
+    // row rolled back; the third was not attempted.
+    db.execute("INSERT INTO ok_t VALUES (1)", &[])
+        .expect("first migration table exists");
+    assert_eq!(
+        err(db.query("SELECT x FROM bad_t", &[])).code,
+        ErrorCode::DataQueryFailed
+    );
+    assert_eq!(
+        err(db.query("SELECT x FROM never_t", &[])).code,
+        ErrorCode::DataQueryFailed
+    );
+    assert_eq!(
+        applied_rows(&db),
+        vec![(Some(text("001_ok")), Some(SqlValue::Integer(1)))]
+    );
+    // A `?` placeholder is the executor's count-mismatch data.invalid,
+    // and that migration rolls back too.
+    let error = err(db.migrate(&[
+        migration("001_ok", &["CREATE TABLE ok_t (x INTEGER)"]),
+        migration(
+            "002_param",
+            &[
+                "CREATE TABLE param_t (x INTEGER)",
+                "INSERT INTO param_t VALUES (?)",
+            ],
+        ),
+    ]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.detail("expected"), Some("1"));
+    assert_eq!(error.detail("actual"), Some("0"));
+    assert_eq!(
+        err(db.query("SELECT x FROM param_t", &[])).code,
+        ErrorCode::DataQueryFailed
+    );
+    assert_eq!(applied_rows(&db).len(), 1);
+}
+
+#[test]
+fn migrations_list_validation() {
+    let db = memory(1);
+    for id in [
+        "",
+        "-leading",
+        ".leading",
+        "_leading",
+        "has space",
+        "slash/id",
+        "é",
+    ] {
+        let error = err(db.migrate(&[migration(id, &["CREATE TABLE t (x INTEGER)"])]));
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{id:?}");
+        assert_eq!(error.message, "Migration id is invalid.", "{id:?}");
+        assert_eq!(error.detail("key"), Some("id"), "{id:?}");
+    }
+    // 128 chars is the maximum; 129 is invalid.
+    let longest = "a".repeat(128);
+    let too_long = "a".repeat(129);
+    let error = err(db.migrate(&[migration(&too_long, &["CREATE TABLE t (x INTEGER)"])]));
+    assert_eq!(error.message, "Migration id is invalid.");
+    // An invalid list creates no tracking table.
+    assert_eq!(
+        err(db.query("SELECT id FROM _kian_migrations", &[])).code,
+        ErrorCode::DataQueryFailed
+    );
+    db.migrate(&[migration(&longest, &["CREATE TABLE t (x INTEGER)"])])
+        .expect("128-char id applies");
+
+    // Duplicate id (checked before the duplicate's statements).
+    let db = memory(1);
+    let error = err(db.migrate(&[
+        migration("001_a", &["CREATE TABLE a (x INTEGER)"]),
+        migration("001_a", &[]),
+    ]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.message, "Migration ids must be unique.");
+    assert_eq!(error.detail("key"), Some("id"));
+
+    // Empty statements.
+    let error = err(db.migrate(&[migration("001_a", &[])]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(
+        error.message,
+        "Migration statements must be a non-empty list."
+    );
+    assert_eq!(error.detail("key"), Some("statements"));
+    assert_eq!(
+        err(db.query("SELECT id FROM _kian_migrations", &[])).code,
+        ErrorCode::DataQueryFailed
+    );
+
+    // First defect in list order wins.
+    let error = err(db.migrate(&[
+        migration("001_a", &[]),
+        migration("bad id", &["CREATE TABLE b (x INTEGER)"]),
+    ]));
+    assert_eq!(error.detail("key"), Some("statements"));
+}
+
+#[test]
+fn migrations_unknown_applied_empty_list_and_closed() {
+    let db = memory(1);
+    // Empty list is valid: creates the tracking table, nothing applied.
+    let result = db.migrate(&[]).expect("empty list");
+    assert!(result.applied.is_empty());
+    assert!(result.skipped.is_empty());
+    assert!(applied_rows(&db).is_empty());
+
+    db.migrate(&[
+        migration("001_a", &["CREATE TABLE a (x INTEGER)"]),
+        migration("002_b", &["CREATE TABLE b (x INTEGER)"]),
+    ])
+    .expect("apply two");
+    // An applied id absent from the list fails before applying anything
+    // new; the first unknown id in seq order is reported.
+    let error = err(db.migrate(&[migration("003_c", &["CREATE TABLE c (x INTEGER)"])]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(
+        error.message,
+        "Applied migration is not in the migration list."
+    );
+    assert_eq!(error.detail("key"), Some("id"));
+    assert_eq!(error.detail("migration"), Some("001_a"));
+    assert_eq!(
+        err(db.query("SELECT x FROM c", &[])).code,
+        ErrorCode::DataQueryFailed
+    );
+    // Rule 3 still applies to an empty list.
+    let error = err(db.migrate(&[]));
+    assert_eq!(error.detail("migration"), Some("001_a"));
+
+    // Closed database: validation first, then data.closed.
+    let closed = memory(1);
+    closed.close().expect("close");
+    let error = err(closed.migrate(&[migration("bad id", &["CREATE TABLE t (x INTEGER)"])]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.message, "Migration id is invalid.");
+    let error = err(closed.migrate(&[migration("001_a", &["CREATE TABLE t (x INTEGER)"])]));
+    assert_eq!(error.code, ErrorCode::DataClosed);
+    assert_eq!(error.message, "Database is closed.");
+    let error = err(closed.migrate(&[]));
+    assert_eq!(error.code, ErrorCode::DataClosed);
+}
+
+#[test]
+fn migrations_capability_registered() {
+    assert!(DATA_CAPABILITIES.contains(&"data.migrations"));
+    let mut registry = builtin_registry();
+    assert!(!registry.has("data.migrations"));
+    register_data_capabilities(&mut registry).expect("register");
+    assert!(registry.has("data.migrations"));
+    registry.require("data.migrations").expect("require");
 }

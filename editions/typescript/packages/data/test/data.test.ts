@@ -905,3 +905,215 @@ test("data 27. Amendment 4: like/glob column as pattern/escape before CASE END",
   );
   db.close();
 });
+
+// --- Slice 8 shared vectors: migrations. The same vectors run in the
+// Rust edition's tests.
+
+test("data 28. migrations apply, rerun skips, incremental applies only new", () => {
+  const db = mem();
+  const first = {
+    id: "001-create-users",
+    statements: [
+      "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+      "INSERT INTO users (name) VALUES ('a')",
+    ],
+  };
+  const second = {
+    id: "002-create-posts",
+    statements: ["CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)"],
+  };
+  assert.deepEqual(db.migrate([first, second]), {
+    applied: ["001-create-users", "002-create-posts"],
+    skipped: [],
+  });
+  assert.equal(db.queryOne("SELECT name FROM users")?.name, "a");
+  assert.deepEqual(
+    db.query("SELECT id, seq FROM _kian_migrations ORDER BY seq").map((r) => ({ ...r })),
+    [
+      { id: "001-create-users", seq: 1 },
+      { id: "002-create-posts", seq: 2 },
+    ],
+  );
+  assert.deepEqual(
+    db.query("PRAGMA table_info(_kian_migrations)").map((r) => ({
+      name: r.name,
+      type: r.type,
+      notnull: r.notnull,
+      pk: r.pk,
+    })),
+    [
+      { name: "id", type: "TEXT", notnull: 0, pk: 1 },
+      { name: "seq", type: "INTEGER", notnull: 1, pk: 0 },
+    ],
+  );
+  // Re-running the same list applies nothing; result order is the
+  // supplied order even when the list is reordered.
+  assert.deepEqual(db.migrate([first, second]), {
+    applied: [],
+    skipped: ["001-create-users", "002-create-posts"],
+  });
+  assert.deepEqual(db.migrate([second, first]), {
+    applied: [],
+    skipped: ["002-create-posts", "001-create-users"],
+  });
+  const third = {
+    id: "003-add-email",
+    statements: ["ALTER TABLE users ADD COLUMN email TEXT"],
+  };
+  assert.deepEqual(db.migrate([first, second, third]), {
+    applied: ["003-add-email"],
+    skipped: ["001-create-users", "002-create-posts"],
+  });
+  assert.equal(
+    db.queryOne("SELECT seq FROM _kian_migrations WHERE id = ?", ["003-add-email"])?.seq,
+    3,
+  );
+  db.close();
+});
+
+test("data 29. failing migration rolls back fully; earlier stays, later not attempted", () => {
+  const db = mem();
+  const err = errOf(() =>
+    db.migrate([
+      { id: "001-ok", statements: ["CREATE TABLE ok_t (v INTEGER)"] },
+      {
+        id: "002-bad",
+        statements: [
+          "CREATE TABLE bad_t (v INTEGER)",
+          "INSERT INTO bad_t VALUES (1)",
+          "INSERT INTO missing_t VALUES (1)",
+        ],
+      },
+      { id: "003-later", statements: ["CREATE TABLE later_t (v INTEGER)"] },
+    ]),
+  );
+  // Original error code/message propagate unchanged.
+  assert.equal(err.code, "data.query_failed");
+  assert.match(err.message, /missing_t/);
+  const tables = db
+    .query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    .map((r) => r.name);
+  assert.deepEqual(tables, ["_kian_migrations", "ok_t"]);
+  assert.deepEqual(
+    db.query("SELECT id, seq FROM _kian_migrations").map((r) => ({ ...r })),
+    [{ id: "001-ok", seq: 1 }],
+  );
+  // A ? placeholder is the executor's count-mismatch data.invalid and
+  // also rolls the migration back.
+  const paramErr = errOf(() =>
+    db.migrate([
+      { id: "001-ok", statements: ["CREATE TABLE ok_t (v INTEGER)"] },
+      { id: "002-param", statements: ["CREATE TABLE p_t (v INTEGER)", "INSERT INTO p_t VALUES (?)"] },
+    ]),
+  );
+  assert.equal(paramErr.code, "data.invalid");
+  assert.deepEqual(paramErr.details, { expected: "1", actual: "0" });
+  assert.equal(codeOf(() => db.query("SELECT * FROM p_t")), "data.query_failed");
+  assert.equal(db.queryOne("SELECT count(*) AS c FROM _kian_migrations")?.c, 1);
+  db.close();
+});
+
+test("data 30. migration list validation: id, duplicate, statements, order", () => {
+  const db = mem();
+  const ok = ["CREATE TABLE t (v INTEGER)"];
+  for (const id of ["", "-x", ".x", "_x", "a b", "a/b", "é", "a".repeat(129)]) {
+    const err = errOf(() => db.migrate([{ id, statements: ok }]));
+    assert.equal(err.code, "data.invalid", JSON.stringify(id));
+    assert.equal(err.message, "Migration id is invalid.");
+    assert.deepEqual(err.details, { key: "id" });
+  }
+  assert.equal(
+    errOf(() => db.migrate([{ id: 1 as never, statements: ok }])).message,
+    "Migration id is invalid.",
+  );
+  // Boundary-valid ids: 1 char and 128 chars, with . _ - inside.
+  db.migrate([
+    { id: "a", statements: ok },
+    { id: `b${".-_x".repeat(31)}yzz`, statements: ["CREATE TABLE u (v INTEGER)"] },
+  ]);
+  // Duplicate wins over empty statements within the same migration.
+  let err = errOf(() =>
+    db.migrate([
+      { id: "dup", statements: ok },
+      { id: "dup", statements: [] },
+    ]),
+  );
+  assert.equal(err.code, "data.invalid");
+  assert.equal(err.message, "Migration ids must be unique.");
+  assert.deepEqual(err.details, { key: "id" });
+  // Invalid id wins over empty statements within the same migration.
+  err = errOf(() => db.migrate([{ id: "-bad", statements: [] }]));
+  assert.equal(err.message, "Migration id is invalid.");
+  // Empty / non-array / non-string statements.
+  for (const statements of [[], "CREATE TABLE x (v INTEGER)", [1], [null]] as never[]) {
+    err = errOf(() => db.migrate([{ id: "m1", statements }]));
+    assert.equal(err.code, "data.invalid");
+    assert.equal(err.message, "Migration statements must be a non-empty list.");
+    assert.deepEqual(err.details, { key: "statements" });
+  }
+  db.close();
+
+  // Validation runs before any write: an invalid list creates no
+  // tracking table, and a valid new migration ahead of the defect is
+  // not applied.
+  const fresh = mem();
+  errOf(() =>
+    fresh.migrate([
+      { id: "001-new", statements: ["CREATE TABLE new_t (v INTEGER)"] },
+      { id: "-bad", statements: ok },
+    ]),
+  );
+  assert.deepEqual(
+    fresh.query("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r.name),
+    [],
+  );
+  fresh.close();
+});
+
+test("data 31. unknown applied id, empty list, closed database, capability", () => {
+  const db = mem();
+  // Empty list is valid: creates the tracking table, applies nothing.
+  assert.deepEqual(db.migrate([]), { applied: [], skipped: [] });
+  assert.deepEqual(
+    db.query("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r.name),
+    ["_kian_migrations"],
+  );
+  db.migrate([
+    { id: "001-a", statements: ["CREATE TABLE a_t (v INTEGER)"] },
+    { id: "002-b", statements: ["CREATE TABLE b_t (v INTEGER)"] },
+  ]);
+  // Unknown applied id fails before applying anything new; the first
+  // unknown in seq order is reported.
+  let err = errOf(() =>
+    db.migrate([
+      { id: "002-b", statements: ["CREATE TABLE b_t (v INTEGER)"] },
+      { id: "003-c", statements: ["CREATE TABLE c_t (v INTEGER)"] },
+    ]),
+  );
+  assert.equal(err.code, "data.invalid");
+  assert.equal(err.message, "Applied migration is not in the migration list.");
+  assert.deepEqual(err.details, { key: "id", migration: "001-a" });
+  assert.equal(codeOf(() => db.query("SELECT * FROM c_t")), "data.query_failed");
+  // Rule 3 still applies to an empty list.
+  err = errOf(() => db.migrate([]));
+  assert.equal(err.code, "data.invalid");
+  assert.deepEqual(err.details, { key: "id", migration: "001-a" });
+  db.close();
+
+  // Closed database: validation first, then data.closed for a valid list.
+  const closed = mem();
+  closed.close();
+  err = errOf(() => closed.migrate([{ id: "-bad", statements: ["SELECT 1"] }]));
+  assert.equal(err.code, "data.invalid");
+  assert.equal(err.message, "Migration id is invalid.");
+  err = errOf(() => closed.migrate([{ id: "001-a", statements: ["SELECT 1"] }]));
+  assert.equal(err.code, "data.closed");
+  assert.equal(err.message, "Database is closed.");
+  assert.equal(errOf(() => closed.migrate([])).code, "data.closed");
+
+  // Capability registered.
+  assert.ok(DATA_CAPABILITIES.includes("data.migrations"));
+  const registry = new CapabilityRegistry();
+  registerDataCapabilities(registry);
+  assert.equal(registry.has("data.migrations"), true);
+});

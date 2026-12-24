@@ -11,6 +11,7 @@ import { CapabilityRegistry, KianError } from "@kian/core";
  * editions, pool checkout is LIFO in both (so TEMP tables and PRAGMA
  * settings, which are connection-scoped, behave identically), and
  * `changes` is reported only for INSERT/UPDATE/DELETE.
+ * Slice 8 adds migrations (see Database.migrate).
  */
 
 export type SqlValue = null | number | bigint | string | Uint8Array;
@@ -33,7 +34,21 @@ export interface TransactionOptions {
   mode?: TransactionMode;
 }
 
-export const DATA_CAPABILITIES: readonly string[] = ["data.sql", "data.sqlite"];
+export interface Migration {
+  id: string;
+  statements: readonly string[];
+}
+
+export interface MigrationResult {
+  applied: string[];
+  skipped: string[];
+}
+
+export const DATA_CAPABILITIES: readonly string[] = [
+  "data.sql",
+  "data.sqlite",
+  "data.migrations",
+];
 
 export function registerDataCapabilities(registry: CapabilityRegistry): void {
   for (const name of DATA_CAPABILITIES) registry.register(name, true);
@@ -47,6 +62,49 @@ const CHANGES_VERBS = new Set(["insert", "update", "delete"]);
 
 function invalid(message: string, details?: Record<string, string>): KianError {
   return new KianError("data.invalid", message, details ? { details } : {});
+}
+
+const MIGRATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/**
+ * Slice 8 list validation: runs before any database write and before
+ * the closed check, so an invalid list creates no tracking table.
+ * First defect in list order wins; within one migration the order is
+ * id, then duplicate, then statements. Same rules in the Rust edition
+ * (the non-array guards are TS-only runtime defense).
+ */
+function validateMigrations(migrations: readonly Migration[]): readonly Migration[] {
+  if (!Array.isArray(migrations)) {
+    throw invalid("Migrations must be a list.", { key: "migrations" });
+  }
+  const seen = new Set<string>();
+  for (const migration of migrations) {
+    const id: unknown = migration?.id;
+    if (typeof id !== "string" || !MIGRATION_ID.test(id)) {
+      throw invalid("Migration id is invalid.", { key: "id" });
+    }
+    if (seen.has(id)) {
+      throw invalid("Migration ids must be unique.", { key: "id" });
+    }
+    seen.add(id);
+    const statements: unknown = migration.statements;
+    let statementsValid = Array.isArray(statements) && statements.length > 0;
+    if (statementsValid) {
+      // Index loop, not some(): holes in a sparse array must not pass.
+      for (let i = 0; i < (statements as unknown[]).length; i++) {
+        if (typeof (statements as unknown[])[i] !== "string") {
+          statementsValid = false;
+          break;
+        }
+      }
+    }
+    if (!statementsValid) {
+      throw invalid("Migration statements must be a non-empty list.", {
+        key: "statements",
+      });
+    }
+  }
+  return migrations;
 }
 
 /** Map a node:sqlite error to the structured data.* codes. */
@@ -803,6 +861,61 @@ export class Database {
       this.#inTransaction--;
       this.#checkin(pooled);
     }
+  }
+
+  /**
+   * Slice 8: apply migrations in supplied order, skipping ones already
+   * recorded in `_kian_migrations`. Each new migration runs in its own
+   * immediate transaction (statements via the slice-7 executor with no
+   * parameters, then the tracking insert), so a failing migration rolls
+   * back fully, earlier ones stay applied, later ones are not attempted,
+   * and the original error propagates unchanged. `seq` is the 1-based
+   * position in the supplied list at apply time.
+   */
+  migrate(migrations: readonly Migration[]): MigrationResult {
+    const list = validateMigrations(migrations);
+    this.#assertOpen();
+    this.execute(
+      "CREATE TABLE IF NOT EXISTS _kian_migrations " +
+        "(id TEXT PRIMARY KEY, seq INTEGER NOT NULL)",
+    );
+    const appliedIds = this.query(
+      "SELECT id FROM _kian_migrations ORDER BY seq, rowid",
+    )
+      .map((row) => row.id)
+      // Non-text tracking rows (only possible via manual writes) are
+      // ignored, matching the Rust edition.
+      .filter((id): id is string => typeof id === "string");
+    const known = new Set(list.map((migration) => migration.id));
+    for (const id of appliedIds) {
+      if (!known.has(id)) {
+        throw invalid("Applied migration is not in the migration list.", {
+          key: "id",
+          migration: id,
+        });
+      }
+    }
+    const alreadyApplied = new Set(appliedIds);
+    const applied: string[] = [];
+    const skipped: string[] = [];
+    list.forEach((migration, index) => {
+      if (alreadyApplied.has(migration.id)) {
+        skipped.push(migration.id);
+        return;
+      }
+      this.transaction(
+        (tx) => {
+          for (const statement of migration.statements) tx.execute(statement);
+          tx.execute("INSERT INTO _kian_migrations (id, seq) VALUES (?, ?)", [
+            migration.id,
+            index + 1,
+          ]);
+        },
+        { mode: "immediate" },
+      );
+      applied.push(migration.id);
+    });
+    return { applied, skipped };
   }
 
   #rollbackQuiet(conn: Connection): void {

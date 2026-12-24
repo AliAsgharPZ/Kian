@@ -58,8 +58,15 @@ is a column named `like`/`glob` followed by `ESCAPE end`
 (`by LIKE like ESCAPE end END`) or a chained LIKE
 (`by LIKE like LIKE end END`) inside a trigger CASE are currently
 rejected with `data.invalid` in both editions.
-`DATA_CAPABILITIES` = `data.sql`, `data.sqlite` via
-`register_data_capabilities`. 27 data tests, 117 tests total.
+`DATA_CAPABILITIES` = `data.sql`, `data.sqlite`, `data.migrations` via
+`register_data_capabilities`. Migrations (slice 8):
+`db.migrate(&[Migration { id, statements }])` applies in list order, each
+new migration in its own immediate transaction recorded in
+`_kian_migrations(id, seq)`, already-applied ids are skipped, an applied
+id missing from the list is `data.invalid`, and a failing migration rolls
+back fully while earlier ones stay applied; returns
+`MigrationResult { applied, skipped }` in list order. 32 data tests,
+122 tests total.
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `Profile::{Development,Test,Production}` (default development) with
