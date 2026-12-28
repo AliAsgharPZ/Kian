@@ -226,3 +226,34 @@ fn panicking_log_sink_is_isolated() {
     let logger = Logger::with_sink(LogLevel::Debug, Box::new(PanicSink));
     logger.error("still fine", &[]);
 }
+
+#[test]
+fn param_decoding_and_duplicate_name_parity() {
+    // Kiwi review: percent-decoding matches TS decodeURIComponent
+    // fallback (malformed/invalid-UTF8 stays literal, never lossy);
+    // a duplicate param name resolves to the last occurrence.
+    let mut app = quiet_app();
+    app.router_mut()
+        .get("/p/:id/:id", |req| {
+            Ok(Response::json(
+                200,
+                format!("{{\"id\":\"{}\"}}", req.param("id").unwrap_or("")),
+            ))
+        })
+        .expect("register");
+    app.start().expect("start");
+    for (path, expected) in [
+        ("/p/first/second", "{\"id\":\"second\"}"),
+        ("/p/x/%41%42", "{\"id\":\"AB\"}"),
+        ("/p/x/%FF", "{\"id\":\"%FF\"}"),
+        ("/p/x/%41%zz", "{\"id\":\"%41%zz\"}"),
+        ("/p/x/%C3%A9", "{\"id\":\"é\"}"),
+        ("/p/x/%", "{\"id\":\"%\"}"),
+    ] {
+        let res = app
+            .dispatch(Request::new(Method::Get, path))
+            .expect("dispatch");
+        assert_eq!(res.body, expected, "{path}");
+    }
+    app.stop().expect("stop");
+}

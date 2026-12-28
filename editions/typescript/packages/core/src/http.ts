@@ -130,10 +130,11 @@ function specFromError(err: unknown): ErrorSpec {
     if (err.code === "route.method_not_allowed") {
       const allowed = err.details.allowedMethods;
       if (allowed !== undefined && allowed !== "") {
+        // Only RFC 9110 token methods may reach the wire (Kiwi review).
         spec.allow = allowed
           .split(",")
           .map((m) => m.trim())
-          .filter((m) => m !== "")
+          .filter((m) => /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(m))
           .join(", ");
       }
     }

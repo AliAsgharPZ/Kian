@@ -160,6 +160,13 @@ fn invalid(message: impl Into<String>) -> KianError {
     KianError::new(ErrorCode::DataInvalid, message)
 }
 
+/// SQLite FFI lengths are c_int: anything over i32::MAX bytes is an
+/// explicit data.invalid, never a wrapping `as c_int` (Kiwi review).
+/// Same limit and message in the TypeScript edition.
+fn checked_len(len: usize, what: &str) -> Result<c_int> {
+    c_int::try_from(len).map_err(|_| invalid(format!("{what} is too large.")))
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -396,7 +403,7 @@ impl Connection {
             sqlite3_prepare_v2(
                 self.db,
                 sql.as_ptr() as *const c_char,
-                sql.len() as c_int,
+                checked_len(sql.len(), "SQL")?,
                 &mut raw_stmt,
                 &mut tail,
             )
@@ -494,14 +501,16 @@ impl Connection {
                         stmt.stmt,
                         index,
                         value.as_ptr() as *const c_char,
-                        value.len() as c_int,
+                        // validate_params already rejected over-long
+                        // values; checked_len is the FFI backstop.
+                        checked_len(value.len(), "Text parameter")?,
                         sqlite_transient(),
                     ),
                     SqlValue::Blob(value) => sqlite3_bind_blob(
                         stmt.stmt,
                         index,
                         value.as_ptr() as *const c_void,
-                        value.len() as c_int,
+                        checked_len(value.len(), "Blob parameter")?,
                         sqlite_transient(),
                     ),
                 }
@@ -996,6 +1005,7 @@ fn main_verb(tokens: &[Token]) -> Option<String> {
 /// parameters. Strings, quoted identifiers and comments are skipped.
 /// The first fault in scan order wins.
 fn scan_sql(sql: &str) -> Result<Scan> {
+    checked_len(sql.len(), "SQL")?;
     if sql.contains('\0') {
         return Err(invalid("SQL must not contain NUL characters."));
     }
@@ -1330,10 +1340,17 @@ fn validate_params(params: &[SqlValue], scan: &Scan) -> Result<()> {
         .with_detail("actual", params.len().to_string()));
     }
     for param in params {
-        if let SqlValue::Real(value) = param {
-            if !value.is_finite() {
+        match param {
+            SqlValue::Real(value) if !value.is_finite() => {
                 return Err(invalid("Numeric parameter must be finite."));
             }
+            SqlValue::Text(value) => {
+                checked_len(value.len(), "Text parameter")?;
+            }
+            SqlValue::Blob(value) => {
+                checked_len(value.len(), "Blob parameter")?;
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -1430,6 +1447,22 @@ impl Drop for Checkout {
 impl Pool {
     fn checkout(self: &Arc<Self>) -> Result<Checkout> {
         let mut state = lock(&self.state);
+        self.checkout_locked(&mut state)
+    }
+
+    /// Checkout + transaction-thread registration under one lock
+    /// acquisition (Kiwi review): close() can never slip between the
+    /// closed check and registration, so a transaction either
+    /// registers first (close is then data.invalid) or sees the pool
+    /// closed (data.closed) — never executes after a successful close.
+    fn checkout_transaction(self: &Arc<Self>) -> Result<Checkout> {
+        let mut state = lock(&self.state);
+        let checkout = self.checkout_locked(&mut state)?;
+        state.transaction_threads.push(std::thread::current().id());
+        Ok(checkout)
+    }
+
+    fn checkout_locked(self: &Arc<Self>, state: &mut PoolState) -> Result<Checkout> {
         if state.closed {
             return Err(KianError::new(ErrorCode::DataClosed, "Database is closed."));
         }
@@ -1443,23 +1476,22 @@ impl Pool {
             // A previously discarded connection is replaced on demand.
             state.total += 1;
             match Connection::open(&self.spec) {
-                Ok(connection) => {
-                    return Ok(Checkout {
-                        pool: Arc::clone(self),
-                        connection: Some(connection),
-                    })
-                }
+                Ok(connection) => Ok(Checkout {
+                    pool: Arc::clone(self),
+                    connection: Some(connection),
+                }),
                 Err(error) => {
                     state.total -= 1;
-                    return Err(error);
+                    Err(error)
                 }
             }
+        } else {
+            Err(KianError::new(
+                ErrorCode::DataPoolExhausted,
+                "All pooled connections are busy.",
+            )
+            .with_remediation("Increase the pool size or finish the open transaction first."))
         }
-        Err(KianError::new(
-            ErrorCode::DataPoolExhausted,
-            "All pooled connections are busy.",
-        )
-        .with_remediation("Increase the pool size or finish the open transaction first."))
     }
 
     fn checkin(&self, connection: Connection) {
@@ -1485,6 +1517,12 @@ impl Pool {
 /// across threads; each call checks out its own pooled connection.
 pub struct Database {
     pool: Arc<Pool>,
+    /// Serializes migrate() calls (Kiwi review): concurrent migrates
+    /// queue instead of both reading the tracking table and
+    /// re-executing the same migration; the second then skips what
+    /// the first applied. (The TypeScript edition's migrate is
+    /// synchronous, so it is already atomic there.)
+    migrate_lock: Mutex<()>,
 }
 
 impl std::fmt::Debug for Database {
@@ -1591,6 +1629,7 @@ impl Database {
                     transaction_threads: Vec::new(),
                 }),
             }),
+            migrate_lock: Mutex::new(()),
         })
     }
 
@@ -1655,14 +1694,16 @@ impl Database {
     where
         F: FnOnce(&Transaction) -> Result<T>,
     {
-        let checkout = self.pool.checkout()?;
+        // Checkout and thread registration are atomic under the pool
+        // lock (checkout_transaction), before BEGIN; unregister only
+        // after COMMIT / ROLLBACK completes, so a close() from another
+        // thread at any point of the transaction — BEGIN and COMMIT
+        // included — is rejected (no carve-out, like the TypeScript
+        // edition), and close can never succeed just before a
+        // transaction starts executing.
+        let checkout = self.pool.checkout_transaction()?;
         let connection = checkout.connection();
-        // Register before BEGIN and unregister only after COMMIT /
-        // ROLLBACK completes, so a close() from another thread at any
-        // point of the transaction — BEGIN and COMMIT included — is
-        // rejected (no carve-out, like the TypeScript edition).
         let thread = std::thread::current().id();
-        lock(&self.pool.state).transaction_threads.push(thread);
         let unregister = |pool: &Pool| {
             // Remove one registration (the same thread may hold nested
             // transactions on different pooled connections).
@@ -1740,6 +1781,9 @@ impl Database {
     /// valid: it creates the tracking table and applies/skips nothing. A closed database
     /// with a valid list is `data.closed`.
     pub fn migrate(&self, migrations: &[Migration]) -> Result<MigrationResult> {
+        // Serialize concurrent migrate() calls for the whole
+        // read-tracking/apply sequence (see migrate_lock).
+        let _migrate_guard = lock(&self.migrate_lock);
         validate_migrations(migrations)?;
 
         self.execute(

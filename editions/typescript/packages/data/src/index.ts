@@ -342,8 +342,15 @@ function mainVerb(tokens: Token[]): string | undefined {
  * parameters. Strings, quoted identifiers and comments are skipped.
  * The first fault in scan order wins.
  */
+const MAX_FFI_BYTES = 2147483647; // i32::MAX, same limit as Rust
+
 function scanSql(sql: unknown): Scan {
   if (typeof sql !== "string") throw invalid("SQL must be a string.");
+  // Explicit data.invalid over the FFI length limit, never a wrap
+  // (Kiwi review; identical limit/message in the Rust edition).
+  if (sql.length > MAX_FFI_BYTES / 3 && Buffer.byteLength(sql, "utf8") > MAX_FFI_BYTES) {
+    throw invalid("SQL is too large.");
+  }
   if (sql.includes("\0")) throw invalid("SQL must not contain NUL characters.");
   const { tokens, paramCount, fault: tokenFault, faultIndex } = tokenize(sql);
   let fault = tokenFault;
@@ -558,7 +565,22 @@ function validateParams(
     });
   }
   for (const value of list) {
-    if (value === null || typeof value === "string" || value instanceof Uint8Array) continue;
+    if (typeof value === "string") {
+      if (
+        value.length > MAX_FFI_BYTES / 3 &&
+        Buffer.byteLength(value, "utf8") > MAX_FFI_BYTES
+      ) {
+        throw invalid("Text parameter is too large.");
+      }
+      continue;
+    }
+    if (value instanceof Uint8Array) {
+      if (value.byteLength > MAX_FFI_BYTES) {
+        throw invalid("Blob parameter is too large.");
+      }
+      continue;
+    }
+    if (value === null) continue;
     if (typeof value === "bigint") {
       if (value < I64_MIN || value > I64_MAX) {
         throw invalid("Integer parameter is outside the signed 64-bit range.");

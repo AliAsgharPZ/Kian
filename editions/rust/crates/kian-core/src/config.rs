@@ -156,7 +156,12 @@ impl AppConfig {
 
     /// Thin wrapper over `apply_env` reading the real process environment.
     pub fn from_env(name: impl Into<String>) -> Result<Self> {
-        let pairs: Vec<(String, String)> = std::env::vars().collect();
+        // vars_os, never vars(): a non-UTF8 key/value anywhere in the
+        // process environment must not panic config loading (Kiwi
+        // review). Non-UTF8 pairs are skipped, KIAN_* included.
+        let pairs: Vec<(String, String)> = std::env::vars_os()
+            .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+            .collect();
         Self::new(name).apply_env(&pairs)
     }
 }

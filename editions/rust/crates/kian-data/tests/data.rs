@@ -2311,3 +2311,84 @@ fn migrations_transaction_control_rejected_before_execution() {
         .expect("one row");
     assert_eq!(row.get("b"), Some(&text("COMMIT")));
 }
+
+#[test]
+fn transaction_never_executes_after_successful_close() {
+    // Kiwi review: checkout + registration must be atomic vs close().
+    // A transaction completing fully before close() starts is fine;
+    // executing after close() has succeeded is the defect.
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Barrier};
+    for _ in 0..100 {
+        let db = Arc::new(memory(1));
+        db.execute("CREATE TABLE t (x INTEGER)", &[])
+            .expect("create");
+        let executed_after_close = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(Barrier::new(2));
+        let tx_db = Arc::clone(&db);
+        let tx_barrier = Arc::clone(&barrier);
+        let flag = Arc::clone(&executed_after_close);
+        let tx = std::thread::spawn(move || {
+            tx_barrier.wait();
+            let flag = Arc::clone(&flag);
+            let db_ref = Arc::clone(&tx_db);
+            tx_db.transaction(TransactionMode::Immediate, |tx| {
+                if db_ref.is_closed() {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                tx.execute("INSERT INTO t VALUES (1)", &[])?;
+                Ok(())
+            })
+        });
+        barrier.wait();
+        let close = db.close();
+        let tx_result = tx.join().expect("tx thread");
+        assert!(
+            !executed_after_close.load(Ordering::SeqCst),
+            "transaction executed after close succeeded"
+        );
+        if close.is_err() {
+            // Transaction registered first: close rejected, pool open.
+            assert_eq!(err(close).code, ErrorCode::DataInvalid);
+            assert!(tx_result.is_ok());
+            db.close().expect("close after transaction");
+        } else if tx_result.is_err() {
+            assert_eq!(err(tx_result).code, ErrorCode::DataClosed);
+        }
+    }
+}
+
+#[test]
+fn concurrent_migrate_applies_once_and_skips() {
+    // Kiwi review: concurrent migrate() calls serialize; the second
+    // skips what the first applied instead of re-executing.
+    use std::sync::{Arc, Barrier};
+    let db = Arc::new(memory(4));
+    let migrations = vec![migration(
+        "001_once",
+        &["CREATE TABLE t (x INTEGER)", "INSERT INTO t VALUES (1)"],
+    )];
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let db = Arc::clone(&db);
+        let barrier = Arc::clone(&barrier);
+        let migrations = migrations.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            db.migrate(&migrations)
+        }));
+    }
+    let results: Vec<_> = handles
+        .into_iter()
+        .map(|h| h.join().expect("migrate thread").expect("migrate ok"))
+        .collect();
+    let applied: usize = results.iter().map(|r| r.applied.len()).sum();
+    let skipped: usize = results.iter().map(|r| r.skipped.len()).sum();
+    assert_eq!((applied, skipped), (1, 1));
+    let row = db
+        .query_one("SELECT COUNT(*) AS n FROM t", &[])
+        .expect("count")
+        .expect("one row");
+    assert_eq!(row.get("n"), Some(&SqlValue::Integer(1)));
+}

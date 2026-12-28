@@ -65,6 +65,9 @@ export function scanRequestId(rawHead: string): string | undefined {
   // The last element is an incomplete line (or the blank-line tail):
   // only lines terminated by CRLF count as received.
   for (const line of lines.slice(1, -1)) {
+    // The blank line ends the header block: an x-request-id line in
+    // the body is body content, never a header (Kiwi review).
+    if (line === "") break;
     const colon = line.indexOf(":");
     if (colon <= 0) continue;
     if (line.slice(0, colon).toLowerCase() !== "x-request-id") continue;
@@ -198,10 +201,12 @@ function allowHeader(err: KianError): string | undefined {
   if (err.code !== "route.method_not_allowed") return undefined;
   const allowed = err.details.allowedMethods;
   if (allowed === undefined || allowed === "") return undefined;
+  // Only RFC 9110 token methods may reach the wire: a crafted detail
+  // must not inject CRLF headers (Kiwi review).
   const joined = allowed
     .split(",")
     .map((m) => m.trim())
-    .filter((m) => m !== "")
+    .filter((m) => /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(m))
     .join(", ");
   return joined === "" ? undefined : joined;
 }

@@ -79,6 +79,7 @@ impl Request {
     pub fn param(&self, name: &str) -> Option<&str> {
         self.params
             .iter()
+            .rev()
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
     }
@@ -144,23 +145,32 @@ fn shape_of(segments: &[String]) -> Vec<&str> {
 }
 
 fn decode_param(value: &str) -> String {
-    // Minimal percent-decoding; malformed sequences stay literal.
+    // Percent-decoding identical to the TypeScript edition's
+    // decodeURIComponent-with-fallback: any malformed % sequence or
+    // percent-decoded bytes that are not valid UTF-8 leave the whole
+    // segment literal (never lossy replacement). Kiwi review.
     let bytes = value.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return value.to_string();
+            }
             let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                out.push(byte);
-                i += 3;
-                continue;
+            match u8::from_str_radix(hex, 16) {
+                Ok(byte) => {
+                    out.push(byte);
+                    i += 3;
+                    continue;
+                }
+                Err(_) => return value.to_string(),
             }
         }
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).unwrap_or_else(|_| value.to_string())
 }
 
 /// In-memory router: method + path pattern (`/users/:id`), no sockets.

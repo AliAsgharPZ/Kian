@@ -430,6 +430,10 @@ fn bind_failures_invalid_options_and_non_running_app() {
     assert_eq!(err.message, format!("Failed to bind 127.0.0.1:{port}."));
     assert_eq!(err.detail("host"), Some("127.0.0.1"));
     assert_eq!(err.detail("port"), Some(port.to_string().as_str()));
+    assert_eq!(
+        err.remediation.as_deref(),
+        Some("Choose a free host and port.")
+    );
 
     // Invalid options name the key.
     for (config, key) in [
@@ -1544,4 +1548,28 @@ fn amendment_3_wire_order_precedence_semantic_stall_app_stop_exact_bodies() {
         .filter(|state| matches!(*state, "stopping" | "stopped"))
         .collect();
     assert_eq!(transitions, ["stopping", "stopped"]);
+}
+
+// Kiwi review: a half-open (idle/partial) connection is not in-flight;
+// stop must not wait out the shutdown timeout for it (TS parity).
+#[test]
+fn stop_does_not_wait_for_half_open_connection() {
+    let mut app = app_with_shutdown(5000);
+    app.router_mut()
+        .get("/", |_| Ok(Response::json(200, "{}")))
+        .expect("register");
+    let server = serve(app);
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port())).expect("connect");
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n")
+        .expect("partial head");
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    server.stop().expect("stop");
+    assert!(
+        started.elapsed() < Duration::from_millis(2000),
+        "stop waited for a half-open connection: {:?}",
+        started.elapsed()
+    );
+    drop(stream);
 }

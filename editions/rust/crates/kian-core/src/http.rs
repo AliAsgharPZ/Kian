@@ -125,7 +125,10 @@ struct Shared {
     /// Live connection sockets, so stop can force-close them after the
     /// graceful drain window. Registered by the accept thread before the
     /// connection thread spawns; removed by that thread when it finishes.
-    inflight: Mutex<HashMap<u64, TcpStream>>,
+    /// The bool marks a request actually in flight (headers received):
+    /// a half-open/idle connection is not in-flight and stop must not
+    /// wait the shutdown timeout for it (Kiwi review, TS parity).
+    inflight: Mutex<HashMap<u64, (TcpStream, bool)>>,
     drained: Condvar,
     next_id: AtomicU64,
 }
@@ -185,6 +188,7 @@ impl HttpServer {
                 ErrorCode::HttpBindFailed,
                 format!("Failed to bind {}:{}.", config.host, config.port),
             )
+            .with_remediation("Choose a free host and port.")
             .with_detail("host", config.host.clone())
             .with_detail("port", config.port.to_string());
             err.cause = Some(cause.to_string());
@@ -267,10 +271,25 @@ impl HttpServer {
             let _ = handle.join();
         }
         if graceful {
+            // Idle/half-open connections are not in-flight: close them
+            // now instead of waiting out the shutdown timeout.
+            {
+                let mut inflight = lock(&self.shared.inflight);
+                let idle: Vec<u64> = inflight
+                    .iter()
+                    .filter(|(_, (_, active))| !active)
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in idle {
+                    if let Some((stream, _)) = inflight.remove(&id) {
+                        let _ = stream.shutdown(Shutdown::Both);
+                    }
+                }
+            }
             let deadline =
                 Instant::now() + Duration::from_millis(self.app.config().shutdown_timeout_ms);
             let mut inflight = lock(&self.shared.inflight);
-            while !inflight.is_empty() {
+            while inflight.values().any(|(_, active)| *active) {
                 let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                     break;
                 };
@@ -288,7 +307,7 @@ impl HttpServer {
         // Force-close whatever is left. Shutting down a clone shuts down
         // the socket itself, so a handler that finishes later cannot write
         // a complete response on it.
-        for stream in lock(&self.shared.inflight).values() {
+        for (stream, _) in lock(&self.shared.inflight).values() {
             let _ = stream.shutdown(Shutdown::Both);
         }
         *lock(&self.shared.state) = ServerState::Stopped;
@@ -329,7 +348,7 @@ fn accept_loop(
                     continue;
                 };
                 let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
-                lock(&shared.inflight).insert(id, registered);
+                lock(&shared.inflight).insert(id, (registered, false));
                 let shared = Arc::clone(&shared);
                 let app = Arc::clone(&app);
                 std::thread::spawn(move || {
@@ -342,7 +361,15 @@ fn accept_loop(
                         }
                     }
                     let _done = Done(Arc::clone(&shared), id);
-                    handle_connection(stream, &app, max_body_bytes, request_timeout, accepted_at);
+                    handle_connection(
+                        stream,
+                        &app,
+                        max_body_bytes,
+                        request_timeout,
+                        accepted_at,
+                        &shared,
+                        id,
+                    );
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -380,12 +407,21 @@ fn handle_connection(
     max_body_bytes: usize,
     request_timeout: Duration,
     accepted_at: Instant,
+    shared: &Shared,
+    connection_id: u64,
 ) {
     let deadline = accepted_at + request_timeout;
     // First complete x-request-id line received (even before a parse
     // error or timeout) propagates; otherwise generated (slice 5).
     let mut request_id: Option<String> = None;
-    let request = match read_request(&mut stream, max_body_bytes, deadline, &mut request_id) {
+    let request = match read_request(
+        &mut stream,
+        max_body_bytes,
+        deadline,
+        &mut request_id,
+        shared,
+        connection_id,
+    ) {
         Ok(request) => request,
         Err(Flow::Respond(err)) => {
             let id = resolve_request_id(request_id.as_deref());
@@ -423,9 +459,21 @@ fn read_request(
     max_body_bytes: usize,
     deadline: Instant,
     request_id: &mut Option<String>,
+    shared: &Shared,
+    connection_id: u64,
 ) -> std::result::Result<Request, Flow> {
     let (header_block, mut body) = read_header_block(stream, deadline, max_body_bytes, request_id)?;
     let parsed = parse_header_block(&header_block, max_body_bytes)?;
+    // Headers received: this request is now in-flight for graceful
+    // stop. If stop already force-closed this idle connection, its
+    // entry is gone and the request is abandoned silently.
+    {
+        let mut inflight = lock(&shared.inflight);
+        match inflight.get_mut(&connection_id) {
+            Some((_, active)) => *active = true,
+            None => return Err(Flow::Silent),
+        }
+    }
 
     // Origin-form target only: absolute-form and `OPTIONS *` are 400,
     // checked before the method (lowercase `get /` is still 501).

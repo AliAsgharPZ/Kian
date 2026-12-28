@@ -291,3 +291,19 @@ fn capability_4_app_builtins_shortcut_status() {
     assert_eq!(error_status(ErrorCode::CapabilityDuplicate), 500);
     assert_eq!(error_status(ErrorCode::CapabilityInvalid), 500);
 }
+
+#[cfg(unix)]
+#[test]
+fn from_env_tolerates_non_utf8_environment() {
+    // Kiwi review: std::env::vars() panics on any non-UTF8 pair.
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let key = OsString::from_vec(b"KIAN_TEST_NON_UTF8_\xff".to_vec());
+    let value = OsString::from_vec(vec![0xff, 0xfe]);
+    std::env::set_var(&key, &value);
+    std::env::set_var("KIAN_TEST_NON_UTF8_VALUE", &value);
+    let result = AppConfig::from_env("env-test");
+    std::env::remove_var(&key);
+    std::env::remove_var("KIAN_TEST_NON_UTF8_VALUE");
+    assert_eq!(result.expect("from_env must not panic").name, "env-test");
+}

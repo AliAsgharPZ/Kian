@@ -186,3 +186,21 @@ test("11. throwing log sink is isolated", () => {
   app.stop();
   assert.equal(app.state, "stopped");
 });
+
+test("param decoding and duplicate name parity", async () => {
+  const app = createApp({ name: "param-parity" }, { logSink: () => {} });
+  app.router.get("/p/:id/:id", (req) => jsonResponse(200, { id: req.params.id }));
+  app.start();
+  for (const [path, expected] of [
+    ["/p/first/second", '{"id":"second"}'],
+    ["/p/x/%41%42", '{"id":"AB"}'],
+    ["/p/x/%FF", '{"id":"%FF"}'],
+    ["/p/x/%41%zz", '{"id":"%41%zz"}'],
+    ["/p/x/%C3%A9", '{"id":"é"}'],
+    ["/p/x/%", '{"id":"%"}'],
+  ] as const) {
+    const res = await app.dispatch({ method: "GET", path });
+    assert.equal(res.body, expected, path);
+  }
+  app.stop();
+});

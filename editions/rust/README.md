@@ -31,7 +31,7 @@ validates the first row only. An INTEGER beyond ±(2^53-1) into a
 number/integer field is `validation.range`, never a lossy float; a
 BLOB fails every schema type. Executor/closed/pool/constraint errors
 propagate unchanged and a SQL error outranks validation. Capability
-`data.typed_queries`. 38 data tests, 128 tests total.
+`data.typed_queries`. 40 data tests, 134 tests total.
 
 **Slice 7 — data layer I: SQL executor (SQLite) (2026-12-22).**
 New crate `crates/kian-data`, zero external crates: FFI directly to the
@@ -92,7 +92,7 @@ of that migration executes — the whole migration is pre-scanned before
 its transaction starts, so a COMMIT/ROLLBACK can never break the
 tracking insert's atomicity; earlier migrations stay applied and
 already-applied (skipped) migrations are not re-scanned. 38 data tests,
-128 tests total.
+134 tests total.
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `Profile::{Development,Test,Production}` (default development) with

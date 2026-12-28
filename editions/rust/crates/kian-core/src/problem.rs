@@ -98,6 +98,11 @@ pub(crate) fn scan_request_id(raw_head: &[u8]) -> Option<String> {
         }
     }
     for line in lines.iter().skip(1) {
+        // The blank line ends the header block: an x-request-id line in
+        // the body is body content, never a header (Kiwi review).
+        if line.is_empty() {
+            break;
+        }
         let Some(colon) = line.iter().position(|b| *b == b':') else {
             continue;
         };
@@ -256,10 +261,34 @@ pub fn problem_response(err: &KianError, request_id: Option<&str>) -> Response {
     )];
     if err.code == ErrorCode::RouteMethodNotAllowed {
         if let Some(allowed) = err.detail("allowedMethods") {
+            // Only RFC 9110 token methods may reach the wire: a crafted
+            // detail must not inject CRLF headers (Kiwi review).
             let joined = allowed
                 .split(',')
                 .map(str::trim)
-                .filter(|method| !method.is_empty())
+                .filter(|method| {
+                    !method.is_empty()
+                        && method.bytes().all(|b| {
+                            b.is_ascii_alphanumeric()
+                                || matches!(
+                                    b,
+                                    b'!' | b'#'
+                                        | b'$'
+                                        | b'%'
+                                        | b'&'
+                                        | b'\''
+                                        | b'*'
+                                        | b'+'
+                                        | b'-'
+                                        | b'.'
+                                        | b'^'
+                                        | b'_'
+                                        | b'`'
+                                        | b'|'
+                                        | b'~'
+                                )
+                        })
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             if !joined.is_empty() {

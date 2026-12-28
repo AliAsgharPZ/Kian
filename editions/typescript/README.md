@@ -31,7 +31,7 @@ INTEGER beyond ±(2^53-1) into a number/integer field is
 `validation.range`, never a lossy float; a BLOB fails every schema
 type. Executor/closed/pool/constraint errors propagate unchanged and
 a SQL error outranks validation. Capability `data.typed_queries`.
-131 tests total (94 core + 37 data).
+133 tests total (96 core + 37 data).
 
 **Slice 7 — data layer I: SQL executor (2026-12-22).**
 New package `packages/data` (`@kian/data`, zero npm dependencies, built on
@@ -80,7 +80,7 @@ is a column named `like`/`glob`/`regexp`/`match` followed by
 `ESCAPE end` (`by LIKE like ESCAPE end END`) or a chained pattern
 operator (`by LIKE like LIKE end END`, likewise GLOB/REGEXP/MATCH)
 inside a trigger CASE are currently
-rejected with `data.invalid` in both editions. 131 tests total (94 core + 37 data).
+rejected with `data.invalid` in both editions. 133 tests total (96 core + 37 data).
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `profile: "development" | "test" | "production"` (default development)

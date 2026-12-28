@@ -359,3 +359,47 @@ fn problem_6_idle_timeout_after_complete_id_line_propagates_it() {
     assert!(raw.contains("\"requestId\":\"trace-6\""), "{raw}");
     server.stop().unwrap();
 }
+
+#[test]
+fn problem_7_request_id_in_body_is_not_a_header_and_allow_cannot_inject() {
+    // Kiwi review: scan must stop at the blank line ending headers.
+    let server = HttpServer::bind(Arc::new(problem_app()), ServerConfig::default()).unwrap();
+    let port = server.port();
+    let body = "x-request-id: body-id\r\n";
+    let raw = raw_exchange(
+        port,
+        format!(
+            "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+    assert!(!raw.contains("body-id"), "{raw}");
+    let id = raw
+        .lines()
+        .find_map(|line| line.strip_prefix("x-request-id: "))
+        .unwrap();
+    assert!(is_generated(id), "{raw}");
+    // A real header still wins over a body line.
+    let raw = raw_exchange(
+        port,
+        format!(
+            "POST /x HTTP/1.1\r\nHost: a\r\nX-Request-Id: head-id\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+    assert!(raw.contains("\r\nx-request-id: head-id\r\n"), "{raw}");
+    server.stop().unwrap();
+
+    // Crafted allowedMethods detail cannot inject CRLF headers.
+    let err = KianError::new(ErrorCode::RouteMethodNotAllowed, "no")
+        .with_detail("allowedMethods", "GET\r\nx-evil: 1, POST, BAD METHOD");
+    let res = problem_response(&err, Some("abc-123"));
+    let allow = res
+        .headers
+        .iter()
+        .find(|(name, _)| name == "allow")
+        .map(|(_, value)| value.as_str());
+    assert_eq!(allow, Some("POST"));
+}

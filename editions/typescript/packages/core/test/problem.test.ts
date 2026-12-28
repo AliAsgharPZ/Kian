@@ -266,3 +266,30 @@ test("problem 6. idle timeout after complete id line propagates it", async () =>
     await server.stop();
   }
 });
+
+test("problem 7. request-id in body is not a header; allow cannot inject", async () => {
+  const app = createApp({ name: "problem-body-id" }, { logSink: () => {} });
+  app.router.get("/x", (req) => jsonResponse(200, { id: req.requestId }));
+  app.start();
+  const server = await serve(app, {});
+  try {
+    const body = "x-request-id: body-id\r\n";
+    const raw = await rawExchange(
+      server.port,
+      `POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+    );
+    assert.ok(!raw.includes("body-id"), raw);
+    assert.match(raw, /\r\nx-request-id: req_[0-9a-f]{32}\r\n/);
+    const rawHead = await rawExchange(
+      server.port,
+      `POST /x HTTP/1.1\r\nHost: a\r\nX-Request-Id: head-id\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+    );
+    assert.ok(rawHead.includes("\r\nx-request-id: head-id\r\n"), rawHead);
+  } finally {
+    await server.stop();
+  }
+  const err = new KianError("route.method_not_allowed", "no", {
+    details: { allowedMethods: "GET\r\nx-evil: 1, POST, BAD METHOD" },
+  });
+  assert.equal(problemResponse(err, "abc-123").headers["allow"], "POST");
+});
