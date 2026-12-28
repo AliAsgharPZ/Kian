@@ -277,6 +277,7 @@ fn capability_4_app_builtins_shortcut_status() {
             "config.profiles",
             "error.problem",
             "http.server",
+            "jobs.queue",
             "schema.validation"
         ]
     );

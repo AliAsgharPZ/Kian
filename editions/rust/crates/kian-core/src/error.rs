@@ -26,6 +26,12 @@ pub enum ErrorCode {
     DataConstraint,
     DataClosed,
     DataPoolExhausted,
+    JobInvalid,
+    JobNotFound,
+    JobDuplicate,
+    JobCancelled,
+    JobFailed,
+    JobClosed,
 }
 
 impl ErrorCode {
@@ -54,6 +60,12 @@ impl ErrorCode {
             ErrorCode::DataConstraint => "data.constraint",
             ErrorCode::DataClosed => "data.closed",
             ErrorCode::DataPoolExhausted => "data.pool_exhausted",
+            ErrorCode::JobInvalid => "job.invalid",
+            ErrorCode::JobNotFound => "job.not_found",
+            ErrorCode::JobDuplicate => "job.duplicate",
+            ErrorCode::JobCancelled => "job.cancelled",
+            ErrorCode::JobFailed => "job.failed",
+            ErrorCode::JobClosed => "job.closed",
         }
     }
 }

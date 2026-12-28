@@ -33,6 +33,12 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   "data.constraint": 409,
   "data.closed": 503,
   "data.pool_exhausted": 503,
+  "job.invalid": 400,
+  "job.not_found": 404,
+  "job.duplicate": 409,
+  "job.cancelled": 409,
+  "job.failed": 500,
+  "job.closed": 503,
 };
 
 export function errorStatus(code: ErrorCode): number {

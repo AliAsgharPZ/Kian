@@ -16,6 +16,29 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slice 10 — background jobs (2026-12-28).**
+`new JobQueue({concurrency})` (default 1) in `@kian/core`:
+`register(name, handler)` / `enqueue(name, payload, {id, maxAttempts,
+retryDelayMs, delayMs})` returns the job id (auto `job-1`, `job-2`,
+...; explicit ids are never reusable, even after finishing). Jobs run
+FIFO within the concurrency limit; delayed and retry-waiting jobs do
+not block ready ones. Handlers receive `(payload, context)` with
+`context.attempt` (1-based) and cooperative `context.isCancelled()`.
+`status(id)` snapshots `{id, name, state, attempts, maxAttempts,
+error?}` (`queued|running|succeeded|failed|cancelled`; `error`
+`{code, message}` only when failed — a handler `KianError` keeps its
+code/message, anything else is `job.failed`). `cancel(id)` cancels
+queued/delayed/retry-waiting jobs outright; a running job ends
+`cancelled` when its handler settles, return or throw. `wait(id)`
+resolves the terminal snapshot, `drain()` resolves when nothing is
+queued/delayed/running, and idempotent `close()` rejects further
+register/enqueue with `job.closed`, cancels queued work and resolves
+when running jobs finish. Structured codes `job.invalid` (400) /
+`job.not_found` (404) / `job.duplicate` (409) / `job.cancelled` (409)
+/ `job.failed` (500) / `job.closed` (503) in the complete status
+mapping; capability `jobs.queue` is a built-in.
+152 tests total (115 core + 37 data).
+
 **Slice 9 — data layer IIb: typed queries (2026-12-28).**
 `db.queryTyped(sql, params, schema)` / `db.queryOneTyped(...)` (also on
 the transaction facade) validate each row against a slice-2 schema by
@@ -159,7 +182,7 @@ in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host
 ```sh
 cd editions/typescript/packages/core
 npm install   # dev-only: typescript + @types/node
-npm test      # node:test, 93 tests
+npm test      # node:test, 115 tests
 npm run typecheck
 node examples/demo.ts   # 200 {"id":"42"}
 ```

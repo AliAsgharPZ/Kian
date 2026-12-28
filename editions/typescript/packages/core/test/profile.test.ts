@@ -217,6 +217,7 @@ test("capability 4. app built-ins, require shortcut, status mapping", () => {
     { name: "config.profiles", supported: true },
     { name: "error.problem", supported: true },
     { name: "http.server", supported: true },
+    { name: "jobs.queue", supported: true },
     { name: "schema.validation", supported: true },
   ]);
   app.requireCapability("http.server");

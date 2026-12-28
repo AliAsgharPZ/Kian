@@ -60,3 +60,13 @@ export {
   problemResponse,
   resolveRequestId,
 } from "./problem.ts";
+export {
+  JobQueue,
+  type EnqueueOptions,
+  type JobContext,
+  type JobErrorInfo,
+  type JobHandler,
+  type JobQueueOptions,
+  type JobSnapshot,
+  type JobState,
+} from "./jobs.ts";

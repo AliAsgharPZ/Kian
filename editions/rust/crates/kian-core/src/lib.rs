@@ -1,7 +1,7 @@
-//! Kian kernel (Rust edition), slices 1-6: structured errors, config profiles
-//! and capabilities, logger,
-//! app lifecycle, in-memory router, schema & validation, HTTP server adapter
-//! on `std::net`. Zero external dependencies.
+//! Kian kernel (Rust edition): structured errors, config profiles
+//! and capabilities, logger, app lifecycle, in-memory router, schema
+//! & validation, HTTP server adapter on `std::net`, background jobs.
+//! Zero external dependencies.
 
 #![forbid(unsafe_code)]
 
@@ -11,6 +11,7 @@ pub mod config;
 pub mod error;
 pub mod extract;
 pub mod http;
+pub mod jobs;
 pub mod log;
 pub mod problem;
 pub mod router;
@@ -28,6 +29,7 @@ pub use extract::{
     header, query,
 };
 pub use http::{HttpServer, ServerConfig, ServerState};
+pub use jobs::{JobContext, JobHandler, JobOptions, JobQueue, JobState, JobStatus};
 pub use log::{LogLevel, LogRecord, Logger, MemorySink, Sink, StderrSink};
 pub use problem::{
     error_status, generate_request_id, is_valid_request_id, problem_response, resolve_request_id,

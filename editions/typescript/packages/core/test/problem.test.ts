@@ -42,6 +42,12 @@ test("problem 1. status mapping is complete for every code", () => {
     "data.constraint": 409,
     "data.closed": 503,
     "data.pool_exhausted": 503,
+    "job.invalid": 400,
+    "job.not_found": 404,
+    "job.duplicate": 409,
+    "job.cancelled": 409,
+    "job.failed": 500,
+    "job.closed": 503,
   };
   for (const [code, status] of Object.entries(expected)) {
     assert.equal(errorStatus(code as ErrorCode), status, code);

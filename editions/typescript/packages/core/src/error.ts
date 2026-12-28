@@ -21,7 +21,13 @@ export type ErrorCode =
   | "data.query_failed"
   | "data.constraint"
   | "data.closed"
-  | "data.pool_exhausted";
+  | "data.pool_exhausted"
+  | "job.invalid"
+  | "job.not_found"
+  | "job.duplicate"
+  | "job.cancelled"
+  | "job.failed"
+  | "job.closed";
 
 export interface KianErrorOptions {
   cause?: unknown;

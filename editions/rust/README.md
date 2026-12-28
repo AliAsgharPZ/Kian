@@ -16,6 +16,36 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slice 10 — background jobs (2026-12-28).**
+`JobQueue` (cloneable handle, `new()` = 1 worker,
+`with_concurrency(n)`, `n == 0` is `job.invalid`
+`{key: "concurrency"}`) runs registered handlers
+`Fn(Value, JobContext) -> Result<Value>` on a fixed worker pool with
+FIFO dispatch; payloads/results are the kernel `Value`, zero crates.
+`enqueue(name, payload, JobOptions { id, max_attempts = 1,
+retry_delay, delay })` returns the explicit id or auto `job-1`,
+`job-2`, ... (skipping taken ids; ids stay taken after a job is
+terminal). Unknown handler/id is `job.not_found`, duplicate
+registration/id `job.duplicate`, empty name/id and
+`max_attempts == 0` are `job.invalid` naming the key. Delayed jobs
+respect their delay without blocking later due jobs; a failed attempt
+retries after `retry_delay` until `max_attempts`, `attempts` counts
+executions, and `status(id)` reports
+`queued|running|succeeded|failed|cancelled` plus, only when failed,
+the error as `(code, message)` — the handler's own code, or
+`job.failed` for a caught panic (the worker survives). `cancel(id)` cancels queued/delayed/retry-waiting jobs at
+once (they never run) and cooperatively flags a running job
+(`ctx.is_cancelled()`), whose terminal state is then `cancelled`
+whatever the handler returns; terminal jobs return `false`.
+`wait(id)` blocks to a terminal status, `drain()` until nothing is
+queued or running. `close()` is idempotent, rejects
+register/enqueue with `job.closed`, cancels queued jobs, lets running
+jobs finish (a failure after close starts no new attempt and ends
+`cancelled` while attempts remain) and blocks until workers join
+(from inside a handler it only initiates closing); dropping the last
+handle closes without blocking. Capability `jobs.queue` is a new
+built-in. 16 jobs tests, 111 core tests, 151 tests total.
+
 **Slice 9 — data layer IIb: typed queries (2026-12-28).**
 `db.query_typed(sql, params, &schema)` / `db.query_one_typed(...)`
 (also on the transaction facade) validate each row against a slice-2

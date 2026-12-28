@@ -34,6 +34,12 @@ pub fn error_status(code: ErrorCode) -> u16 {
         ErrorCode::DataConstraint => 409,
         ErrorCode::DataClosed => 503,
         ErrorCode::DataPoolExhausted => 503,
+        ErrorCode::JobInvalid => 400,
+        ErrorCode::JobNotFound => 404,
+        ErrorCode::JobDuplicate => 409,
+        ErrorCode::JobCancelled => 409,
+        ErrorCode::JobFailed => 500,
+        ErrorCode::JobClosed => 503,
     }
 }
 
