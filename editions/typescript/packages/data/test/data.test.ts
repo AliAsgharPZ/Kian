@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapabilityRegistry, KianError } from "@kian/core";
+import { CapabilityRegistry, KianError, s } from "@kian/core";
 import {
   DATA_CAPABILITIES,
   openDatabase,
@@ -1116,4 +1116,318 @@ test("data 31. unknown applied id, empty list, closed database, capability", () 
   const registry = new CapabilityRegistry();
   registerDataCapabilities(registry);
   assert.equal(registry.has("data.migrations"), true);
+});
+
+// --- Slice 9 typed-query vectors (18 mirrored vectors, 2026-12-28).
+// The same vectors run in the Rust edition's tests/data.rs. Canonical
+// schema, field order fixed: id integer, name string, score number
+// nullable, tag string with default "none".
+const typedSchema = s.object({
+  id: s.integer(),
+  name: s.string(),
+  score: s.number().nullable(),
+  tag: s.string().default("none"),
+});
+
+function typedErr(db: Database, sql: string): KianError {
+  return errOf(() => db.queryTyped(sql, [], typedSchema));
+}
+
+test("data 32. typed happy path, determinism, empty and queryOne", () => {
+  const db = mem();
+  // Vector 1: exact objects in row order, default applied where the tag
+  // column is absent, NULL score preserved. (One statement cannot omit
+  // a column per row, so the absent-column row is its own select.)
+  const run = () => [
+    ...db.queryTyped(
+      "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag",
+      [],
+      typedSchema,
+    ),
+    ...db.queryTyped("SELECT 2 AS id, 'b' AS name, NULL AS score", [], typedSchema),
+  ];
+  assert.deepEqual(run(), [
+    { id: 1, name: "a", score: 1.5, tag: "x" },
+    { id: 2, name: "b", score: null, tag: "none" },
+  ]);
+  // Vector 2: rerun is byte-identical.
+  assert.equal(JSON.stringify(run()), JSON.stringify(run()));
+  // Params go through the same executor path.
+  assert.deepEqual(
+    db.queryTyped("SELECT ? AS id, ? AS name, ? AS score, ? AS tag", [3, "c", 2.5, "y"], typedSchema),
+    [{ id: 3, name: "c", score: 2.5, tag: "y" }],
+  );
+  // Vector 10: empty result.
+  assert.deepEqual(
+    db.queryTyped(
+      "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag WHERE 0",
+      [],
+      typedSchema,
+    ),
+    [],
+  );
+  assert.equal(
+    db.queryOneTyped(
+      "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag WHERE 0",
+      [],
+      typedSchema,
+    ),
+    null,
+  );
+  db.close();
+});
+
+test("data 33. typed no-coercion, unknown, missing, NULL, case sensitivity", () => {
+  const db = mem();
+  // Vector 3: TEXT '1' is not an integer.
+  let err = typedErr(db, "SELECT '1' AS id, 'a' AS name, 1.5 AS score, 'x' AS tag");
+  assert.equal(err.code, "validation.failed");
+  assert.deepEqual(err.details, {
+    errorCount: "1",
+    firstPath: "id",
+    firstCode: "validation.type",
+    row: "0",
+  });
+  // Vector 4: INTEGER 7 is not a string.
+  err = typedErr(db, "SELECT 1 AS id, 7 AS name, 1.5 AS score, 'x' AS tag");
+  assert.deepEqual(err.details, {
+    errorCount: "1",
+    firstPath: "name",
+    firstCode: "validation.type",
+    row: "0",
+  });
+  // Vector 5: unknown column.
+  err = typedErr(
+    db,
+    "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag, 9 AS extra",
+  );
+  assert.deepEqual(err.details, {
+    errorCount: "1",
+    firstPath: "extra",
+    firstCode: "validation.unknown_field",
+    row: "0",
+  });
+  // Vector 6: missing required column.
+  err = typedErr(db, "SELECT 1 AS id, 1.5 AS score, 'x' AS tag");
+  assert.deepEqual(err.details, {
+    errorCount: "1",
+    firstPath: "name",
+    firstCode: "validation.required",
+    row: "0",
+  });
+  // Vector 7: NULL into a non-nullable field.
+  err = typedErr(db, "SELECT 1 AS id, NULL AS name, 1.5 AS score, 'x' AS tag");
+  assert.deepEqual(err.details, {
+    errorCount: "1",
+    firstPath: "name",
+    firstCode: "validation.type",
+    row: "0",
+  });
+  // Vector 18: column names are case-sensitive; ID is unknown and id is
+  // missing, first defect in slice-2 order is the required id.
+  err = typedErr(db, "SELECT 1 AS ID, 'a' AS name, 1.5 AS score, 'x' AS tag");
+  assert.deepEqual(err.details, {
+    errorCount: "2",
+    firstPath: "id",
+    firstCode: "validation.required",
+    row: "0",
+  });
+  db.close();
+});
+
+test("data 34. typed duplicate columns, second row, queryOne, BLOB, bounds", () => {
+  const db = mem();
+  // Vector 8: duplicate columns rejected before schema validation, even
+  // when the duplicated values would fail the schema, and even with no
+  // rows (the check uses the statement's column list).
+  for (const sql of [
+    "SELECT 1 AS id, 2 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag",
+    "SELECT 'x' AS id, 'y' AS id, 'a' AS name, 1.5 AS score, 'x' AS tag",
+    "SELECT 1 AS id, 2 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag WHERE 0",
+  ]) {
+    const err = typedErr(db, sql);
+    assert.equal(err.code, "data.invalid", sql);
+    assert.equal(
+      err.message,
+      "Duplicate column names are not allowed in typed queries.",
+    );
+    assert.deepEqual(err.details, { key: "columns" });
+  }
+  // Vector 9: second-row failure reports row 1, no partial result.
+  let err = typedErr(
+    db,
+    "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag " +
+      "UNION ALL SELECT 2, NULL, 2.5, 'y'",
+  );
+  assert.equal(err.code, "validation.failed");
+  assert.deepEqual(err.details, {
+    errorCount: "1",
+    firstPath: "name",
+    firstCode: "validation.type",
+    row: "1",
+  });
+  // Vector 11: queryOneTyped validates the first row only.
+  assert.deepEqual(
+    db.queryOneTyped(
+      "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag " +
+        "UNION ALL SELECT 2, NULL, 2.5, 'y'",
+      [],
+      typedSchema,
+    ),
+    { id: 1, name: "a", score: 1.5, tag: "x" },
+  );
+  err = errOf(() =>
+    db.queryOneTyped(
+      "SELECT 2 AS id, NULL AS name, 2.5 AS score, 'y' AS tag " +
+        "UNION ALL SELECT 1, 'a', 1.5, 'x'",
+      [],
+      typedSchema,
+    ),
+  );
+  assert.equal(err.details.row, "0");
+  assert.equal(err.details.firstPath, "name");
+  // Vector 12: BLOB is never decoded into a string.
+  err = typedErr(db, "SELECT 1 AS id, x'00ff' AS name, 1.5 AS score, 'x' AS tag");
+  assert.deepEqual(err.details, {
+    errorCount: "1",
+    firstPath: "name",
+    firstCode: "validation.type",
+    row: "0",
+  });
+  // Vector 13: 2^53 is a range failure, 2^53-1 is exact, REAL -0 is 0.
+  err = typedErr(
+    db,
+    "SELECT 9007199254740992 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag",
+  );
+  assert.deepEqual(err.details, {
+    errorCount: "1",
+    firstPath: "id",
+    firstCode: "validation.range",
+    row: "0",
+  });
+  const bounded = db.queryOneTyped(
+    "SELECT 9007199254740991 AS id, 'a' AS name, -0.0 AS score, 'x' AS tag",
+    [],
+    typedSchema,
+  );
+  assert.equal(bounded?.id, 9007199254740991);
+  assert.ok(Object.is(bounded?.score, 0));
+  // Beyond-bound INTEGER into a number (not just integer) field is also
+  // range, never a lossy float; into a string field it stays type; a
+  // BLOB into a boolean field is type. Same in the Rust edition.
+  const mixed = s.object({
+    amount: s.number(),
+    label: s.string(),
+    flag: s.boolean(),
+  });
+  err = errOf(() =>
+    db.queryTyped(
+      "SELECT 9007199254740992 AS amount, 'a' AS label, 1 AS flag",
+      [],
+      mixed,
+    ),
+  );
+  assert.equal(err.details.firstCode, "validation.range");
+  assert.equal(err.details.firstPath, "amount");
+  err = errOf(() =>
+    db.queryTyped(
+      "SELECT 1.5 AS amount, 9007199254740992 AS label, 1 AS flag",
+      [],
+      mixed,
+    ),
+  );
+  assert.equal(err.details.firstCode, "validation.type");
+  assert.equal(err.details.firstPath, "label");
+  err = errOf(() =>
+    db.queryTyped("SELECT 1.5 AS amount, 'a' AS label, x'01' AS flag", [], mixed),
+  );
+  assert.equal(err.details.firstCode, "validation.type");
+  assert.equal(err.details.firstPath, "flag");
+  // A dotted field name keeps its escaped path in the range error.
+  const dotted = s.object({ "a.b": s.integer() });
+  err = errOf(() =>
+    db.queryTyped('SELECT 9007199254740992 AS "a.b"', [], dotted),
+  );
+  assert.equal(err.details.firstCode, "validation.range");
+  assert.equal(err.details.firstPath, "a\\.b");
+  db.close();
+});
+
+test("data 35. typed capability, executor errors, SQL precedence, closed", () => {
+  const db = mem();
+  // Vector 14: capability list, exact order.
+  assert.deepEqual(DATA_CAPABILITIES, [
+    "data.sql",
+    "data.sqlite",
+    "data.migrations",
+    "data.typed_queries",
+  ]);
+  const registry = new CapabilityRegistry();
+  registerDataCapabilities(registry);
+  assert.equal(registry.has("data.typed_queries"), true);
+  // Vector 15: executor errors unchanged from raw query().
+  let err = errOf(() => db.queryTyped("SELECT :id AS id", [1], typedSchema));
+  assert.equal(err.code, "data.invalid");
+  assert.deepEqual(err.details, { expected: "0", actual: "1" });
+  assert.equal(typedErr(db, "BEGIN").code, "data.invalid");
+  assert.equal(
+    typedErr(db, "SELECT 1 AS id; SELECT 2 AS id").code,
+    "data.invalid",
+  );
+  // A SQL error outranks validation.
+  err = typedErr(db, "SELECT 'x' AS id FROM no_such_table");
+  assert.equal(err.code, "data.query_failed");
+  db.close();
+  // Vector 16: closed database.
+  err = errOf(() =>
+    db.queryTyped("SELECT 1 AS id, 'a' AS name, 1.5 AS score", [], typedSchema),
+  );
+  assert.equal(err.code, "data.closed");
+  assert.equal(err.message, "Database is closed.");
+});
+
+test("data 36. typed queries inside transactions, facade expiry", () => {
+  const db = mem();
+  db.execute("CREATE TABLE t (id INTEGER, name TEXT, score REAL, tag TEXT)");
+  // Vector 17: sees the uncommitted row; rollback removes it.
+  assert.throws(
+    () =>
+      db.transaction((tx) => {
+        tx.execute("INSERT INTO t VALUES (1, 'a', 1.5, 'x')");
+        assert.deepEqual(tx.queryTyped("SELECT * FROM t", [], typedSchema), [
+          { id: 1, name: "a", score: 1.5, tag: "x" },
+        ]);
+        assert.deepEqual(tx.queryOneTyped("SELECT * FROM t", [], typedSchema), {
+          id: 1,
+          name: "a",
+          score: 1.5,
+          tag: "x",
+        });
+        throw new Error("roll back");
+      }),
+    /roll back/,
+  );
+  assert.deepEqual(db.queryTyped("SELECT * FROM t", [], typedSchema), []);
+  // Nested savepoint facade gets the same methods.
+  db.transaction((tx) => {
+    tx.execute("INSERT INTO t VALUES (2, 'b', NULL, 'y')");
+    tx.transaction((inner) => {
+      assert.equal(inner.queryTyped("SELECT * FROM t", [], typedSchema).length, 1);
+    });
+  });
+  assert.equal(db.queryTyped("SELECT * FROM t", [], typedSchema).length, 1);
+  // Expired facade matches slice 7 (TS-only; Rust borrows prevent it).
+  let captured: Parameters<Parameters<Database["transaction"]>[0]>[0] | undefined;
+  db.transaction((tx) => {
+    captured = tx;
+  });
+  assert.equal(
+    codeOf(() => captured?.queryTyped("SELECT * FROM t", [], typedSchema)),
+    "data.invalid",
+  );
+  db.close();
+  assert.equal(
+    codeOf(() => captured?.queryTyped("SELECT * FROM t", [], typedSchema)),
+    "data.closed",
+  );
 });

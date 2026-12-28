@@ -1,5 +1,5 @@
-//! Kian data layer (Rust edition), slices 7-8: a synchronous SQL executor
-//! on SQLite, plus migrations. Zero external crates: FFI goes directly to
+//! Kian data layer (Rust edition), slices 7-9: a synchronous SQL executor
+//! on SQLite, plus migrations and typed queries. Zero external crates: FFI goes directly to
 //! the system `libsqlite3` (a documented host facility; see `build.rs`
 //! for how it is located). `unsafe` is confined to this crate;
 //! `kian-core` keeps `#![forbid(unsafe_code)]` and is the only dependency
@@ -19,7 +19,10 @@
 mod ffi;
 
 use ffi::*;
-use kian_core::{CapabilityRegistry, ErrorCode, KianError, Result};
+use kian_core::{
+    validate, CapabilityRegistry, ErrorCode, FieldError, FieldErrorCode, KianError, Result, Schema,
+    Value,
+};
 use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::marker::PhantomData;
@@ -32,7 +35,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Capabilities this crate provides; register with
 /// [`register_data_capabilities`].
-pub const DATA_CAPABILITIES: [&str; 3] = ["data.sql", "data.sqlite", "data.migrations"];
+pub const DATA_CAPABILITIES: [&str; 4] = [
+    "data.sql",
+    "data.sqlite",
+    "data.migrations",
+    "data.typed_queries",
+];
 
 /// Register [`DATA_CAPABILITIES`] as supported. A duplicate registration
 /// is the core registry's `capability.duplicate`, unchanged.
@@ -326,10 +334,41 @@ impl Connection {
     /// the TypeScript edition, always before prepare), then
     /// prepare/bind/step.
     fn run(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Row>> {
+        Ok(self.run_with_columns(sql, params)?.1)
+    }
+
+    /// Like [`Connection::run`], plus the statement's column list (so
+    /// slice-9 duplicate-column rejection fires even on empty results).
+    fn run_with_columns(&self, sql: &str, params: &[SqlValue]) -> Result<(Vec<String>, Vec<Row>)> {
         let scan = scan_sql(sql)?;
         validate_params(params, &scan)?;
-        self.prepare_and_step(sql, params, true, scan.verb.as_deref())
-            .map(|outcome| outcome.rows)
+        let outcome = self.prepare_and_step(sql, params, true, scan.verb.as_deref())?;
+        Ok((outcome.columns, outcome.rows))
+    }
+
+    fn run_typed(&self, sql: &str, params: &[SqlValue], schema: &Schema) -> Result<Vec<Value>> {
+        let (columns, rows) = self.run_with_columns(sql, params)?;
+        assert_no_duplicate_columns(&columns)?;
+        rows.iter()
+            .enumerate()
+            .map(|(index, row)| typed_row(row, schema, index))
+            .collect()
+    }
+
+    fn run_one_typed(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        schema: &Schema,
+    ) -> Result<Option<Value>> {
+        let (columns, rows) = self.run_with_columns(sql, params)?;
+        assert_no_duplicate_columns(&columns)?;
+        // Like query_one: many rows is not an error; only the first row
+        // is validated, later rows never enter the typed layer.
+        match rows.first() {
+            None => Ok(None),
+            Some(row) => typed_row(row, schema, 0).map(Some),
+        }
     }
 
     fn run_execute(&self, sql: &str, params: &[SqlValue]) -> Result<ExecuteResult> {
@@ -390,6 +429,17 @@ impl Connection {
 
         self.bind_params(&stmt, params)?;
 
+        // Column list from the prepared statement itself, available
+        // before stepping (and on empty results).
+        // SAFETY: stmt is a live prepared statement; indexes are within
+        // column_count and names are copied out immediately.
+        let columns = unsafe {
+            let count = sqlite3_column_count(stmt.stmt);
+            (0..count)
+                .map(|index| cstr_lossy(sqlite3_column_name(stmt.stmt, index)))
+                .collect::<Vec<String>>()
+        };
+
         let mut rows = Vec::new();
         loop {
             // SAFETY: stmt is a live prepared statement on this connection.
@@ -419,6 +469,7 @@ impl Connection {
             (changes, sqlite3_last_insert_rowid(self.db))
         };
         Ok(Outcome {
+            columns,
             rows,
             changes,
             last_insert_rowid,
@@ -514,6 +565,7 @@ impl Drop for Connection {
 }
 
 struct Outcome {
+    columns: Vec<String>,
     rows: Vec<Row>,
     changes: i64,
     last_insert_rowid: i64,
@@ -536,6 +588,132 @@ fn sqlite_error(db: *mut sqlite3, opening: bool) -> KianError {
         ErrorCode::DataQueryFailed
     };
     KianError::new(code, message).with_detail("sqliteCode", extended.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Slice 9: typed queries. Each result row is mapped column-name -> value
+// and validated with the slice-2 schema, no coercion: TEXT "1" is not an
+// integer, INTEGER 7 is not a string, NULL only where nullable, unknown
+// columns are unknown_field, a missing required column is required,
+// defaults and optional behave exactly as slice 2. Duplicate column
+// names are rejected before schema validation (data.invalid,
+// {key: "columns"}) — never the raw layer's silent last-wins; the check
+// uses the statement's column list, so it fires even on an empty result.
+// The first failing row wins: the error is slice 2's validation.failed
+// shape (same message/remediation/details) plus details.row, the 0-based
+// row index as a decimal string, and no partial result is returned. An
+// INTEGER beyond ±(2^53-1) into a number/integer field is a
+// validation.range failure (never a lossy float); into any other field
+// it is the usual validation.type. A BLOB fails every schema type (no
+// implicit decode). Executor/closed/pool/constraint failures propagate
+// unchanged from slice 7, and a SQL error outranks validation (rows are
+// fetched first). Same rules in the TypeScript edition.
+// ---------------------------------------------------------------------------
+
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// Escape a field name the way slice-2 error paths do.
+fn escape_field_path(name: &str) -> String {
+    name.replace('\\', "\\\\")
+        .replace('.', "\\.")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+
+fn assert_no_duplicate_columns(columns: &[String]) -> Result<()> {
+    let mut seen: Vec<&String> = Vec::with_capacity(columns.len());
+    for column in columns {
+        if seen.contains(&column) {
+            return Err(
+                invalid("Duplicate column names are not allowed in typed queries.")
+                    .with_detail("key", "columns"),
+            );
+        }
+        seen.push(column);
+    }
+    Ok(())
+}
+
+fn typed_validation_error(errors: &[FieldError], row: usize) -> KianError {
+    let first = errors.first();
+    let message = match first {
+        Some(first) => format!(
+            "Validation failed with {} error(s); first at \"{}\": expected {}.",
+            errors.len(),
+            first.path,
+            first.expected
+        ),
+        None => "Validation failed with 0 error(s).".to_string(),
+    };
+    KianError::new(ErrorCode::ValidationFailed, message)
+        .with_remediation("Fix the listed fields and retry.")
+        .with_detail("errorCount", errors.len().to_string())
+        .with_detail(
+            "firstPath",
+            first.map(|error| error.path.clone()).unwrap_or_default(),
+        )
+        .with_detail(
+            "firstCode",
+            first
+                .map(|error| error.code.as_str().to_string())
+                .unwrap_or_default(),
+        )
+        .with_detail("row", row.to_string())
+}
+
+fn typed_row(row: &Row, schema: &Schema, index: usize) -> Result<Value> {
+    // Fields whose INTEGER value is beyond the safe bound and whose
+    // schema kind is numeric: their validation.type becomes
+    // validation.range. The kernel Value has no BLOB / big-integer
+    // variant, so those host values enter validation as a sentinel that
+    // fails exactly the field's kind (Bool fails everything except
+    // boolean, where Number(0) is the sentinel; a beyond-bound integer
+    // into a non-numeric field enters as its lossy Number, which fails
+    // every non-numeric kind and is unknown_field when undeclared).
+    let mut range_fields: Vec<(String, &'static str)> = Vec::new();
+    let mut input: Vec<(String, Value)> = Vec::with_capacity(row.len());
+    for (name, value) in row.columns() {
+        let kind = schema.object_field_kind(name);
+        let converted = match value {
+            SqlValue::Null => Value::Null,
+            SqlValue::Integer(value) if *value > MAX_SAFE_INTEGER || *value < -MAX_SAFE_INTEGER => {
+                match kind {
+                    Some(kind @ ("integer" | "number")) => {
+                        range_fields.push((name.clone(), kind));
+                        Value::Bool(true)
+                    }
+                    _ => Value::Number(*value as f64),
+                }
+            }
+            SqlValue::Integer(value) => Value::Number(*value as f64),
+            SqlValue::Real(value) => Value::Number(*value),
+            SqlValue::Text(value) => Value::String(value.clone()),
+            SqlValue::Blob(_) if kind == Some("boolean") => Value::Number(0.0),
+            SqlValue::Blob(_) => Value::Bool(true),
+        };
+        input.push((name.clone(), converted));
+    }
+    match validate(schema, &Value::Object(input)) {
+        Ok(value) => Ok(value),
+        Err(errors) => {
+            let errors: Vec<FieldError> = errors
+                .into_iter()
+                .map(|mut error| {
+                    for (name, kind) in &range_fields {
+                        if error.code == FieldErrorCode::Type
+                            && error.path == escape_field_path(name)
+                        {
+                            error.code = FieldErrorCode::Range;
+                            error.expected =
+                                format!("{kind} between -9007199254740991 and 9007199254740991");
+                        }
+                    }
+                    error
+                })
+                .collect();
+            Err(typed_validation_error(&errors, index))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1409,6 +1587,34 @@ impl Database {
         Ok(self.query(sql, params)?.into_iter().next())
     }
 
+    /// Slice 9: run one statement and validate each row against
+    /// `schema` (column name -> field, no coercion), returning kernel
+    /// [`Value`] objects. Duplicate column names are `data.invalid`
+    /// ({key: "columns"}) before validation; the first failing row is
+    /// `validation.failed` with `details.row` (0-based) and no partial
+    /// result is returned.
+    pub fn query_typed(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        schema: &Schema,
+    ) -> Result<Vec<Value>> {
+        let checkout = self.pool.checkout()?;
+        checkout.connection().run_typed(sql, params, schema)
+    }
+
+    /// Like [`Database::query_typed`], first row or `None`; later rows
+    /// are not validated.
+    pub fn query_one_typed(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        schema: &Schema,
+    ) -> Result<Option<Value>> {
+        let checkout = self.pool.checkout()?;
+        checkout.connection().run_one_typed(sql, params, schema)
+    }
+
     /// Run one statement, discarding any rows; reports `changes` and
     /// `last_insert_rowid` (a SELECT runs with `changes = 0`).
     pub fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<ExecuteResult> {
@@ -1632,6 +1838,24 @@ impl Transaction<'_> {
 
     pub fn query_one(&self, sql: &str, params: &[SqlValue]) -> Result<Option<Row>> {
         Ok(self.query(sql, params)?.into_iter().next())
+    }
+
+    pub fn query_typed(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        schema: &Schema,
+    ) -> Result<Vec<Value>> {
+        self.connection.run_typed(sql, params, schema)
+    }
+
+    pub fn query_one_typed(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        schema: &Schema,
+    ) -> Result<Option<Value>> {
+        self.connection.run_one_typed(sql, params, schema)
     }
 
     pub fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<ExecuteResult> {

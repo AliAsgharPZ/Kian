@@ -16,6 +16,23 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slice 9 — data layer IIb: typed queries (2026-12-28).**
+`db.query_typed(sql, params, &schema)` / `db.query_one_typed(...)`
+(also on the transaction facade) validate each row against a slice-2
+schema by column name, no coercion (TEXT `"1"` is not an integer,
+INTEGER `7` is not a string, NULL only where nullable, unknown columns
+rejected, missing required column is `validation.required`,
+defaults/optional as slice 2) and return kernel `Value` objects.
+Duplicate column names are `data.invalid` (`{key: "columns"}`) before
+validation — never the raw layer's last-wins — including on empty
+results. The first failing row is `validation.failed` with slice-2
+details plus `row` (0-based); no partial result. `query_one_typed`
+validates the first row only. An INTEGER beyond ±(2^53-1) into a
+number/integer field is `validation.range`, never a lossy float; a
+BLOB fails every schema type. Executor/closed/pool/constraint errors
+propagate unchanged and a SQL error outranks validation. Capability
+`data.typed_queries`. 37 data tests, 127 tests total.
+
 **Slice 7 — data layer I: SQL executor (SQLite) (2026-12-22).**
 New crate `crates/kian-data`, zero external crates: FFI directly to the
 system `libsqlite3` (a host facility; `build.rs` locates it, including
@@ -58,15 +75,16 @@ is a column named `like`/`glob` followed by `ESCAPE end`
 (`by LIKE like ESCAPE end END`) or a chained LIKE
 (`by LIKE like LIKE end END`) inside a trigger CASE are currently
 rejected with `data.invalid` in both editions.
-`DATA_CAPABILITIES` = `data.sql`, `data.sqlite`, `data.migrations` via
+`DATA_CAPABILITIES` = `data.sql`, `data.sqlite`, `data.migrations`,
+`data.typed_queries` via
 `register_data_capabilities`. Migrations (slice 8):
 `db.migrate(&[Migration { id, statements }])` applies in list order, each
 new migration in its own immediate transaction recorded in
 `_kian_migrations(id, seq)`, already-applied ids are skipped, an applied
 id missing from the list is `data.invalid`, and a failing migration rolls
 back fully while earlier ones stay applied; returns
-`MigrationResult { applied, skipped }` in list order. 32 data tests,
-122 tests total.
+`MigrationResult { applied, skipped }` in list order. 37 data tests,
+127 tests total.
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `Profile::{Development,Test,Production}` (default development) with

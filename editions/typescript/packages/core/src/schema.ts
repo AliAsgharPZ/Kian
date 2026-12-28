@@ -76,6 +76,25 @@ export class Schema<T> {
     return new Schema({ kind: "nullable", inner: this as Schema<unknown> });
   }
 
+  /**
+   * Underlying kind of an object field ("string" | "number" | "integer" |
+   * "boolean" | "enum" | "array" | "object"), unwrapping optional /
+   * nullable / default; undefined when this schema is not an object or
+   * the field is not declared. Adapters (slice 9 typed queries) use it
+   * to map host values that have no schema representation (SQLite BLOB,
+   * integers beyond the safe bound) onto the exact validation error.
+   */
+  objectFieldKind(name: string): string | undefined {
+    if (this.def.kind !== "object") return undefined;
+    const field = this.def.fields.find(([fieldName]) => fieldName === name)?.[1];
+    if (field === undefined) return undefined;
+    let def = field.def;
+    while (def.kind === "optional" || def.kind === "nullable" || def.kind === "default") {
+      def = def.inner.def;
+    }
+    return def.kind === "number" ? (def.integer ? "integer" : "number") : def.kind;
+  }
+
   default(value: T): Schema<T> {
     const check = validate(this, value);
     if (!check.ok) {

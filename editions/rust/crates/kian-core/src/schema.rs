@@ -335,6 +335,38 @@ impl Schema {
         }
     }
 
+    /// Underlying kind of an object field ("string" | "number" |
+    /// "integer" | "boolean" | "enum" | "array" | "object"), unwrapping
+    /// optional / nullable / default; `None` when this schema is not an
+    /// object or the field is not declared. Adapters (slice 9 typed
+    /// queries) use it to map host values that have no schema
+    /// representation (SQLite BLOB, integers beyond the safe bound)
+    /// onto the exact validation error.
+    pub fn object_field_kind(&self, name: &str) -> Option<&'static str> {
+        let fields = match &self.kind {
+            Kind::Object { fields } => fields,
+            _ => return None,
+        };
+        let mut schema = fields
+            .iter()
+            .find(|(field_name, _)| field_name == name)
+            .map(|(_, schema)| schema)?;
+        loop {
+            match &schema.kind {
+                Kind::Optional(inner) | Kind::Nullable(inner) => schema = inner,
+                Kind::Default { inner, .. } => schema = inner,
+                Kind::String { .. } => return Some("string"),
+                Kind::Number { integer, .. } => {
+                    return Some(if *integer { "integer" } else { "number" })
+                }
+                Kind::Boolean => return Some("boolean"),
+                Kind::Enum { .. } => return Some("enum"),
+                Kind::Array { .. } => return Some("array"),
+                Kind::Object { .. } => return Some("object"),
+            }
+        }
+    }
+
     pub fn default(self, value: Value) -> Result<Self> {
         if let Err(errors) = validate(&self, &value) {
             let code = errors.first().map(|e| e.code.as_str()).unwrap_or("invalid");

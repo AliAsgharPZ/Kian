@@ -4,7 +4,7 @@
 //! :memory: sharing, file persistence + WAL, foreign keys, close,
 //! capability registration.
 
-use kian_core::{builtin_registry, ErrorCode, KianError};
+use kian_core::{builtin_registry, ErrorCode, KianError, Schema, Value};
 use kian_data::{
     register_data_capabilities, Database, Migration, PoolConfig, SqlValue, TransactionMode,
     DATA_CAPABILITIES,
@@ -574,7 +574,12 @@ fn close_is_idempotent_and_use_after_close_is_data_closed() {
 fn capability_registration() {
     assert_eq!(
         DATA_CAPABILITIES,
-        ["data.sql", "data.sqlite", "data.migrations"]
+        [
+            "data.sql",
+            "data.sqlite",
+            "data.migrations",
+            "data.typed_queries"
+        ]
     );
     let mut registry = builtin_registry();
     assert!(!registry.has("data.sql"));
@@ -1797,4 +1802,390 @@ fn migrations_capability_registered() {
     register_data_capabilities(&mut registry).expect("register");
     assert!(registry.has("data.migrations"));
     registry.require("data.migrations").expect("require");
+}
+
+// --- Slice 9 typed-query vectors (18 mirrored vectors, 2026-12-28).
+// The same vectors run in the TypeScript edition's test/data.test.ts.
+// Canonical schema, field order fixed: id integer, name string, score
+// number nullable, tag string with default "none".
+fn typed_schema() -> Schema {
+    Schema::object(vec![
+        ("id", Schema::integer()),
+        ("name", Schema::string()),
+        ("score", Schema::number().nullable()),
+        (
+            "tag",
+            Schema::string()
+                .default(Value::String("none".to_string()))
+                .expect("default"),
+        ),
+    ])
+    .expect("schema")
+}
+
+fn typed_object(id: f64, name: &str, score: Value, tag: &str) -> Value {
+    Value::Object(vec![
+        ("id".to_string(), Value::Number(id)),
+        ("name".to_string(), Value::String(name.to_string())),
+        ("score".to_string(), score),
+        ("tag".to_string(), Value::String(tag.to_string())),
+    ])
+}
+
+fn typed_err(db: &Database, sql: &str) -> KianError {
+    err(db.query_typed(sql, &[], &typed_schema()))
+}
+
+fn assert_typed_details(
+    error: &KianError,
+    error_count: &str,
+    first_path: &str,
+    first_code: &str,
+    row: &str,
+) {
+    assert_eq!(error.code, ErrorCode::ValidationFailed);
+    assert_eq!(error.detail("errorCount"), Some(error_count));
+    assert_eq!(error.detail("firstPath"), Some(first_path));
+    assert_eq!(error.detail("firstCode"), Some(first_code));
+    assert_eq!(error.detail("row"), Some(row));
+}
+
+#[test]
+fn typed_happy_path_determinism_empty_and_query_one() {
+    let db = memory(2);
+    let schema = typed_schema();
+    // Vector 1: exact objects in row order, default applied where the
+    // tag column is absent, NULL score preserved. (One statement cannot
+    // omit a column per row, so the absent-column row is its own select.)
+    let run = || {
+        let mut rows = db
+            .query_typed(
+                "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag",
+                &[],
+                &schema,
+            )
+            .expect("typed");
+        rows.extend(
+            db.query_typed("SELECT 2 AS id, 'b' AS name, NULL AS score", &[], &schema)
+                .expect("typed default"),
+        );
+        rows
+    };
+    assert_eq!(
+        run(),
+        vec![
+            typed_object(1.0, "a", Value::Number(1.5), "x"),
+            typed_object(2.0, "b", Value::Null, "none"),
+        ]
+    );
+    // Vector 2: rerun is identical.
+    assert_eq!(run(), run());
+    // Params go through the same executor path.
+    assert_eq!(
+        db.query_typed(
+            "SELECT ? AS id, ? AS name, ? AS score, ? AS tag",
+            &[
+                SqlValue::Integer(3),
+                text("c"),
+                SqlValue::Real(2.5),
+                text("y"),
+            ],
+            &schema,
+        )
+        .expect("typed params"),
+        vec![typed_object(3.0, "c", Value::Number(2.5), "y")]
+    );
+    // Vector 10: empty result.
+    assert!(db
+        .query_typed(
+            "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag WHERE 0",
+            &[],
+            &schema,
+        )
+        .expect("typed empty")
+        .is_empty());
+    assert_eq!(
+        db.query_one_typed(
+            "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag WHERE 0",
+            &[],
+            &schema,
+        )
+        .expect("typed one empty"),
+        None
+    );
+    db.close().expect("close");
+}
+
+#[test]
+fn typed_no_coercion_unknown_missing_null_case_sensitivity() {
+    let db = memory(2);
+    // Vector 3: TEXT '1' is not an integer.
+    assert_typed_details(
+        &typed_err(
+            &db,
+            "SELECT '1' AS id, 'a' AS name, 1.5 AS score, 'x' AS tag",
+        ),
+        "1",
+        "id",
+        "validation.type",
+        "0",
+    );
+    // Vector 4: INTEGER 7 is not a string.
+    assert_typed_details(
+        &typed_err(&db, "SELECT 1 AS id, 7 AS name, 1.5 AS score, 'x' AS tag"),
+        "1",
+        "name",
+        "validation.type",
+        "0",
+    );
+    // Vector 5: unknown column.
+    assert_typed_details(
+        &typed_err(
+            &db,
+            "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag, 9 AS extra",
+        ),
+        "1",
+        "extra",
+        "validation.unknown_field",
+        "0",
+    );
+    // Vector 6: missing required column.
+    assert_typed_details(
+        &typed_err(&db, "SELECT 1 AS id, 1.5 AS score, 'x' AS tag"),
+        "1",
+        "name",
+        "validation.required",
+        "0",
+    );
+    // Vector 7: NULL into a non-nullable field.
+    assert_typed_details(
+        &typed_err(
+            &db,
+            "SELECT 1 AS id, NULL AS name, 1.5 AS score, 'x' AS tag",
+        ),
+        "1",
+        "name",
+        "validation.type",
+        "0",
+    );
+    // Vector 18: column names are case-sensitive; ID is unknown and id
+    // is missing, first defect in slice-2 order is the required id.
+    assert_typed_details(
+        &typed_err(&db, "SELECT 1 AS ID, 'a' AS name, 1.5 AS score, 'x' AS tag"),
+        "2",
+        "id",
+        "validation.required",
+        "0",
+    );
+    db.close().expect("close");
+}
+
+#[test]
+fn typed_duplicate_second_row_query_one_blob_bounds() {
+    let db = memory(2);
+    let schema = typed_schema();
+    // Vector 8: duplicate columns rejected before schema validation,
+    // even when the duplicated values would fail the schema, and even
+    // with no rows (the check uses the statement's column list).
+    for sql in [
+        "SELECT 1 AS id, 2 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag",
+        "SELECT 'x' AS id, 'y' AS id, 'a' AS name, 1.5 AS score, 'x' AS tag",
+        "SELECT 1 AS id, 2 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag WHERE 0",
+    ] {
+        let error = typed_err(&db, sql);
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{sql}");
+        assert_eq!(
+            error.message,
+            "Duplicate column names are not allowed in typed queries."
+        );
+        assert_eq!(error.detail("key"), Some("columns"));
+    }
+    // Vector 9: second-row failure reports row 1, no partial result.
+    assert_typed_details(
+        &typed_err(
+            &db,
+            "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag \
+             UNION ALL SELECT 2, NULL, 2.5, 'y'",
+        ),
+        "1",
+        "name",
+        "validation.type",
+        "1",
+    );
+    // Vector 11: query_one_typed validates the first row only.
+    assert_eq!(
+        db.query_one_typed(
+            "SELECT 1 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag \
+             UNION ALL SELECT 2, NULL, 2.5, 'y'",
+            &[],
+            &schema,
+        )
+        .expect("typed one"),
+        Some(typed_object(1.0, "a", Value::Number(1.5), "x"))
+    );
+    let error = err(db.query_one_typed(
+        "SELECT 2 AS id, NULL AS name, 2.5 AS score, 'y' AS tag \
+         UNION ALL SELECT 1, 'a', 1.5, 'x'",
+        &[],
+        &schema,
+    ));
+    assert_eq!(error.detail("row"), Some("0"));
+    assert_eq!(error.detail("firstPath"), Some("name"));
+    // Vector 12: BLOB is never decoded into a string.
+    assert_typed_details(
+        &typed_err(
+            &db,
+            "SELECT 1 AS id, x'00ff' AS name, 1.5 AS score, 'x' AS tag",
+        ),
+        "1",
+        "name",
+        "validation.type",
+        "0",
+    );
+    // Vector 13: 2^53 is a range failure, 2^53-1 is exact, REAL -0 is 0.
+    assert_typed_details(
+        &typed_err(
+            &db,
+            "SELECT 9007199254740992 AS id, 'a' AS name, 1.5 AS score, 'x' AS tag",
+        ),
+        "1",
+        "id",
+        "validation.range",
+        "0",
+    );
+    let bounded = db
+        .query_one_typed(
+            "SELECT 9007199254740991 AS id, 'a' AS name, -0.0 AS score, 'x' AS tag",
+            &[],
+            &schema,
+        )
+        .expect("typed bounded")
+        .expect("one row");
+    assert_eq!(bounded.get("id"), Some(&Value::Number(9007199254740991.0)));
+    match bounded.get("score") {
+        Some(Value::Number(score)) => assert_eq!(score.to_bits(), 0.0f64.to_bits()),
+        other => panic!("expected numeric score, got {other:?}"),
+    }
+    // Beyond-bound INTEGER into a number (not just integer) field is
+    // also range, never a lossy float; into a string field it stays
+    // type; a BLOB into a boolean field is type. Same in the TS edition.
+    let mixed = Schema::object(vec![
+        ("amount", Schema::number()),
+        ("label", Schema::string()),
+        ("flag", Schema::boolean()),
+    ])
+    .expect("mixed schema");
+    let error = err(db.query_typed(
+        "SELECT 9007199254740992 AS amount, 'a' AS label, 1 AS flag",
+        &[],
+        &mixed,
+    ));
+    assert_eq!(error.detail("firstCode"), Some("validation.range"));
+    assert_eq!(error.detail("firstPath"), Some("amount"));
+    let error = err(db.query_typed(
+        "SELECT 1.5 AS amount, 9007199254740992 AS label, 1 AS flag",
+        &[],
+        &mixed,
+    ));
+    assert_eq!(error.detail("firstCode"), Some("validation.type"));
+    assert_eq!(error.detail("firstPath"), Some("label"));
+    let error = err(db.query_typed(
+        "SELECT 1.5 AS amount, 'a' AS label, x'01' AS flag",
+        &[],
+        &mixed,
+    ));
+    assert_eq!(error.detail("firstCode"), Some("validation.type"));
+    assert_eq!(error.detail("firstPath"), Some("flag"));
+    // A dotted field name keeps its escaped path in the range error.
+    let dotted = Schema::object(vec![("a.b", Schema::integer())]).expect("dotted schema");
+    let error = err(db.query_typed("SELECT 9007199254740992 AS \"a.b\"", &[], &dotted));
+    assert_eq!(error.detail("firstCode"), Some("validation.range"));
+    assert_eq!(error.detail("firstPath"), Some("a\\.b"));
+    db.close().expect("close");
+}
+
+#[test]
+fn typed_capability_executor_errors_sql_precedence_closed() {
+    let db = memory(2);
+    let schema = typed_schema();
+    // Vector 14: capability list, exact order.
+    assert_eq!(
+        DATA_CAPABILITIES,
+        [
+            "data.sql",
+            "data.sqlite",
+            "data.migrations",
+            "data.typed_queries"
+        ]
+    );
+    let mut registry = builtin_registry();
+    register_data_capabilities(&mut registry).expect("register");
+    assert!(registry.has("data.typed_queries"));
+    // Vector 15: executor errors unchanged from raw query.
+    let error = err(db.query_typed("SELECT :id AS id", &[SqlValue::Integer(1)], &schema));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.detail("expected"), Some("0"));
+    assert_eq!(error.detail("actual"), Some("1"));
+    assert_eq!(typed_err(&db, "BEGIN").code, ErrorCode::DataInvalid);
+    assert_eq!(
+        typed_err(&db, "SELECT 1 AS id; SELECT 2 AS id").code,
+        ErrorCode::DataInvalid
+    );
+    // A SQL error outranks validation.
+    assert_eq!(
+        typed_err(&db, "SELECT 'x' AS id FROM no_such_table").code,
+        ErrorCode::DataQueryFailed
+    );
+    db.close().expect("close");
+    // Vector 16: closed database.
+    let error = err(db.query_typed("SELECT 1 AS id, 'a' AS name, 1.5 AS score", &[], &schema));
+    assert_eq!(error.code, ErrorCode::DataClosed);
+    assert_eq!(error.message, "Database is closed.");
+}
+
+#[test]
+fn typed_queries_inside_transactions() {
+    let db = memory(2);
+    let schema = typed_schema();
+    db.execute(
+        "CREATE TABLE t (id INTEGER, name TEXT, score REAL, tag TEXT)",
+        &[],
+    )
+    .expect("create");
+    // Vector 17: sees the uncommitted row; rollback removes it. (Facade
+    // expiry is TS-only: in Rust the borrow checker makes a stored
+    // facade unrepresentable.)
+    let outcome: Result<(), KianError> = db.transaction(TransactionMode::Immediate, |tx| {
+        tx.execute("INSERT INTO t VALUES (1, 'a', 1.5, 'x')", &[])?;
+        assert_eq!(
+            tx.query_typed("SELECT * FROM t", &[], &schema)?,
+            vec![typed_object(1.0, "a", Value::Number(1.5), "x")]
+        );
+        assert_eq!(
+            tx.query_one_typed("SELECT * FROM t", &[], &schema)?,
+            Some(typed_object(1.0, "a", Value::Number(1.5), "x"))
+        );
+        Err(KianError::new(ErrorCode::HandlerError, "roll back"))
+    });
+    assert!(outcome.is_err());
+    assert!(db
+        .query_typed("SELECT * FROM t", &[], &schema)
+        .expect("typed after rollback")
+        .is_empty());
+    // Nested savepoint facade gets the same methods.
+    db.transaction(TransactionMode::Immediate, |tx| {
+        tx.execute("INSERT INTO t VALUES (2, 'b', NULL, 'y')", &[])?;
+        tx.transaction(|inner| {
+            assert_eq!(inner.query_typed("SELECT * FROM t", &[], &schema)?.len(), 1);
+            Ok(())
+        })
+    })
+    .expect("nested typed");
+    assert_eq!(
+        db.query_typed("SELECT * FROM t", &[], &schema)
+            .expect("typed after commit")
+            .len(),
+        1
+    );
+    db.close().expect("close");
 }

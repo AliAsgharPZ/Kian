@@ -1,6 +1,13 @@
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
-import { CapabilityRegistry, KianError } from "@kian/core";
+import {
+  CapabilityRegistry,
+  KianError,
+  Schema,
+  validate,
+  type FieldError,
+  type Infer,
+} from "@kian/core";
 
 /**
  * Slice 7: data layer I — raw SQL executor over SQLite (node:sqlite, zero
@@ -11,7 +18,9 @@ import { CapabilityRegistry, KianError } from "@kian/core";
  * editions, pool checkout is LIFO in both (so TEMP tables and PRAGMA
  * settings, which are connection-scoped, behave identically), and
  * `changes` is reported only for INSERT/UPDATE/DELETE.
- * Slice 8 adds migrations (see Database.migrate).
+ * Slice 8 adds migrations (see Database.migrate). Slice 9 adds typed
+ * queries (see Database.queryTyped): rows mapped by column name into
+ * the slice-2 schema, no coercion, duplicate columns rejected.
  */
 
 export type SqlValue = null | number | bigint | string | Uint8Array;
@@ -48,6 +57,7 @@ export const DATA_CAPABILITIES: readonly string[] = [
   "data.sql",
   "data.sqlite",
   "data.migrations",
+  "data.typed_queries",
 ];
 
 export function registerDataCapabilities(registry: CapabilityRegistry): void {
@@ -571,6 +581,96 @@ function readValue(value: unknown): SqlValue {
   return value as SqlValue;
 }
 
+// --- Slice 9: typed queries ----------------------------------------------
+//
+// Each result row is mapped column-name -> value and validated with the
+// slice-2 schema, no coercion: TEXT "1" is not an integer, INTEGER 7 is
+// not a string, NULL only where nullable, unknown columns are
+// unknown_field, a missing required column is required, defaults and
+// optional behave exactly as slice 2. Duplicate column names are
+// rejected before schema validation (data.invalid, {key: "columns"}) —
+// never the raw layer's silent last-wins; the check uses the statement's
+// column list, so it fires even on an empty result. The first failing
+// row wins: the error is slice 2's validation.failed shape (same
+// message/remediation/details) plus details.row, the 0-based row index
+// as a decimal string, and no partial result is returned. An INTEGER
+// beyond ±(2^53-1) into a number/integer field is a validation.range
+// failure (never a lossy float); into any other field it is the usual
+// validation.type. A BLOB fails every schema type (no implicit decode).
+// Executor/closed/pool/constraint failures propagate unchanged from
+// slice 7, and a SQL error outranks validation (rows are fetched first).
+// Same rules in the Rust edition.
+
+/** Escape a field name the way slice-2 error paths do. */
+function escapeFieldPath(name: string): string {
+  return name
+    .replace(/\\/g, "\\\\")
+    .replace(/\./g, "\\.")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]");
+}
+
+function assertNoDuplicateColumns(columns: readonly string[]): void {
+  if (new Set(columns).size !== columns.length) {
+    throw invalid("Duplicate column names are not allowed in typed queries.", {
+      key: "columns",
+    });
+  }
+}
+
+function typedValidationError(errors: readonly FieldError[], row: number): KianError {
+  const first = errors[0];
+  return new KianError(
+    "validation.failed",
+    `Validation failed with ${errors.length} error(s)` +
+      (first ? `; first at "${first.path}": expected ${first.expected}.` : "."),
+    {
+      remediation: "Fix the listed fields and retry.",
+      details: {
+        errorCount: String(errors.length),
+        firstPath: first?.path ?? "",
+        firstCode: first?.code ?? "",
+        row: String(row),
+      },
+    },
+  );
+}
+
+function typedRow<S extends Schema<unknown>>(
+  columns: readonly string[],
+  values: readonly SqlValue[],
+  schema: S,
+  row: number,
+): Infer<S> {
+  const input: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  // Fields whose INTEGER value is beyond the safe bound and whose schema
+  // kind is numeric: their validation.type becomes validation.range.
+  const rangeFields = new Map<string, string>();
+  columns.forEach((name, index) => {
+    const value = values[index] as SqlValue;
+    if (typeof value === "bigint" && (value > MAX_SAFE || value < -MAX_SAFE)) {
+      const kind = schema.objectFieldKind(name);
+      if (kind === "integer" || kind === "number") rangeFields.set(name, kind);
+    }
+    input[name] = value;
+  });
+  const result = validate(schema, input);
+  if (result.ok) return result.value as Infer<S>;
+  const errors = result.errors.map((error) => {
+    for (const [name, kind] of rangeFields) {
+      if (error.code === "validation.type" && error.path === escapeFieldPath(name)) {
+        return {
+          ...error,
+          code: "validation.range" as const,
+          expected: `${kind} between -9007199254740991 and 9007199254740991`,
+        };
+      }
+    }
+    return error;
+  });
+  throw typedValidationError(errors, row);
+}
+
 // --- Connection / pool ----------------------------------------------------
 
 interface PoolSpec {
@@ -675,17 +775,36 @@ class Connection {
     return { stmt, bound, verb: scan.verb };
   }
 
-  query(sql: string, params?: readonly SqlValue[]): Row[] {
+  /** Rows as column list + value arrays, so duplicate column names
+   * survive (the object form would collapse them last-wins). */
+  private queryArrays(
+    sql: string,
+    params?: readonly SqlValue[],
+  ): { columns: string[]; rows: SqlValue[][] } {
     const { stmt, bound } = this.prepare(sql, params);
-    let raw: Record<string, unknown>[];
+    stmt.setReturnArrays(true);
+    let columns: string[];
+    let raw: unknown[][];
     try {
-      raw = stmt.all(...(bound as never[])) as Record<string, unknown>[];
+      columns = stmt.columns().map((column) => column.name);
+      raw = stmt.all(...(bound as never[])) as unknown as unknown[][];
     } catch (err) {
       throw mapSqliteError(err);
     }
-    return raw.map((row) => {
+    return {
+      columns,
+      rows: raw.map((row) => row.map((value) => readValue(value))),
+    };
+  }
+
+  query(sql: string, params?: readonly SqlValue[]): Row[] {
+    const { columns, rows } = this.queryArrays(sql, params);
+    return rows.map((values) => {
       const out: Row = Object.create(null) as Row;
-      for (const [key, value] of Object.entries(row)) out[key] = readValue(value);
+      // Duplicate names: last wins, exactly like the Rust Row::get.
+      columns.forEach((name, index) => {
+        out[name] = values[index] as SqlValue;
+      });
       return out;
     });
   }
@@ -693,6 +812,35 @@ class Connection {
   queryOne(sql: string, params?: readonly SqlValue[]): Row | null {
     const rows = this.query(sql, params);
     return rows[0] ?? null;
+  }
+
+  queryTyped<S extends Schema<unknown>>(
+    sql: string,
+    params: readonly SqlValue[],
+    schema: S,
+  ): Infer<S>[] {
+    if (!(schema instanceof Schema)) {
+      throw invalid("Schema must be a Kian schema.", { key: "schema" });
+    }
+    const { columns, rows } = this.queryArrays(sql, params);
+    assertNoDuplicateColumns(columns);
+    return rows.map((values, index) => typedRow(columns, values, schema, index));
+  }
+
+  queryOneTyped<S extends Schema<unknown>>(
+    sql: string,
+    params: readonly SqlValue[],
+    schema: S,
+  ): Infer<S> | null {
+    if (!(schema instanceof Schema)) {
+      throw invalid("Schema must be a Kian schema.", { key: "schema" });
+    }
+    const { columns, rows } = this.queryArrays(sql, params);
+    assertNoDuplicateColumns(columns);
+    const first = rows[0];
+    // Like queryOne: many rows is not an error; only the first row is
+    // validated, later rows never enter the typed layer.
+    return first === undefined ? null : typedRow(columns, first, schema, 0);
   }
 
   execute(sql: string, params?: readonly SqlValue[]): ExecuteResult {
@@ -729,6 +877,16 @@ class Connection {
 export interface Transaction {
   query(sql: string, params?: readonly SqlValue[]): Row[];
   queryOne(sql: string, params?: readonly SqlValue[]): Row | null;
+  queryTyped<S extends Schema<unknown>>(
+    sql: string,
+    params: readonly SqlValue[],
+    schema: S,
+  ): Infer<S>[];
+  queryOneTyped<S extends Schema<unknown>>(
+    sql: string,
+    params: readonly SqlValue[],
+    schema: S,
+  ): Infer<S> | null;
   execute(sql: string, params?: readonly SqlValue[]): ExecuteResult;
   transaction<T>(fn: (tx: Transaction) => T): T;
 }
@@ -814,6 +972,30 @@ export class Database {
 
   queryOne(sql: string, params?: readonly SqlValue[]): Row | null {
     return this.#withConnection((conn) => conn.queryOne(sql, params));
+  }
+
+  /**
+   * Slice 9: run one statement and validate each row against `schema`
+   * (column name -> field, no coercion). Duplicate column names are
+   * `data.invalid` ({key: "columns"}) before validation; the first
+   * failing row throws `validation.failed` with details.row (0-based)
+   * and no partial result is returned.
+   */
+  queryTyped<S extends Schema<unknown>>(
+    sql: string,
+    params: readonly SqlValue[],
+    schema: S,
+  ): Infer<S>[] {
+    return this.#withConnection((conn) => conn.queryTyped(sql, params, schema));
+  }
+
+  /** Like queryTyped, first row or null; later rows are not validated. */
+  queryOneTyped<S extends Schema<unknown>>(
+    sql: string,
+    params: readonly SqlValue[],
+    schema: S,
+  ): Infer<S> | null {
+    return this.#withConnection((conn) => conn.queryOneTyped(sql, params, schema));
   }
 
   execute(sql: string, params?: readonly SqlValue[]): ExecuteResult {
@@ -943,6 +1125,14 @@ export class Database {
       queryOne: (sql, params) => {
         db.#assertFacade(state);
         return conn.queryOne(sql, params);
+      },
+      queryTyped: (sql, params, schema) => {
+        db.#assertFacade(state);
+        return conn.queryTyped(sql, params, schema);
+      },
+      queryOneTyped: (sql, params, schema) => {
+        db.#assertFacade(state);
+        return conn.queryOneTyped(sql, params, schema);
       },
       execute: (sql, params) => {
         db.#assertFacade(state);

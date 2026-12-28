@@ -16,6 +16,23 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slice 9 — data layer IIb: typed queries (2026-12-28).**
+`db.queryTyped(sql, params, schema)` / `db.queryOneTyped(...)` (also on
+the transaction facade) validate each row against a slice-2 schema by
+column name, no coercion (TEXT `"1"` is not an integer, INTEGER `7` is
+not a string, NULL only where nullable, unknown columns rejected,
+missing required column is `validation.required`, defaults/optional as
+slice 2) and return `Infer<schema>` values. Duplicate column names are
+`data.invalid` (`{key: "columns"}`) before validation — never the raw
+layer's last-wins — including on empty results. The first failing row
+throws `validation.failed` with slice-2 details plus `row` (0-based);
+no partial result. `queryOneTyped` validates the first row only. An
+INTEGER beyond ±(2^53-1) into a number/integer field is
+`validation.range`, never a lossy float; a BLOB fails every schema
+type. Executor/closed/pool/constraint errors propagate unchanged and
+a SQL error outranks validation. Capability `data.typed_queries`.
+130 tests total (94 core + 36 data).
+
 **Slice 7 — data layer I: SQL executor (2026-12-22).**
 New package `packages/data` (`@kian/data`, zero npm dependencies, built on
 `node:sqlite`): raw SQL stays visible and verbatim, connection pool
@@ -28,7 +45,8 @@ return, rollback on throw, async fn rejected; nesting = savepoints; pool
 exhaustion is `data.pool_exhausted`, never a deadlock). Structured codes
 `data.invalid`/`data.open_failed`/`data.query_failed`/`data.constraint`
 (409)/`data.closed`/`data.pool_exhausted` in the complete status mapping;
-capabilities `data.sql` + `data.sqlite` + `data.migrations` via
+capabilities `data.sql` + `data.sqlite` + `data.migrations` +
+`data.typed_queries` via
 `registerDataCapabilities`. Migrations (slice 8):
 `db.migrate([{id, statements}])` applies in list order, each new migration
 in its own immediate transaction recorded in `_kian_migrations(id, seq)`,
@@ -54,7 +72,7 @@ rejection, no divergence): valid SQLite forms where the pattern itself
 is a column named `like`/`glob` followed by `ESCAPE end`
 (`by LIKE like ESCAPE end END`) or a chained LIKE
 (`by LIKE like LIKE end END`) inside a trigger CASE are currently
-rejected with `data.invalid` in both editions. 125 tests total (94 core + 31 data).
+rejected with `data.invalid` in both editions. 130 tests total (94 core + 36 data).
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `profile: "development" | "test" | "production"` (default development)
