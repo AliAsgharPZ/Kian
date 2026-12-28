@@ -181,6 +181,18 @@ test("schema extractors: params/query/headers, no coercion", () => {
   );
 });
 
+test("duplicate param name collapses last-wins", async () => {
+  // Mirrored in the Rust suite: `/:id/:id` on `/first/second` extracts
+  // `second`, never a duplicate-key validation failure.
+  const router = new Router();
+  router.get("/:id/:id", (r) =>
+    jsonResponse(200, extractParams(r, s.object({ id: s.string() }))),
+  );
+  const res = await router.dispatch({ method: "GET", path: "/first/second" });
+  assert.equal(res.status, 200);
+  assert.deepEqual(JSON.parse(res.body), { id: "second" });
+});
+
 test("json body extractor: valid, empty, invalid, schema", () => {
   assert.deepEqual(extractJsonBody(req({ body: '{"a":1}' })), { a: 1 });
   assert.deepEqual(

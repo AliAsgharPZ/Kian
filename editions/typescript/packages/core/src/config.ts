@@ -157,7 +157,13 @@ function parseEnvTimeout(value: string): number {
   return Number(value);
 }
 
-/** Thin wrapper over `loadConfig` reading the real process environment. */
+/**
+ * Thin wrapper over `loadConfig` reading the real process environment.
+ * `process.env` values are always strings, so the Rust edition's
+ * non-UTF8 case (a `KIAN_*` key with a non-UTF8 value fails fast with
+ * `config.invalid`; unrelated non-UTF8 pairs are skipped) cannot arise
+ * here; the observable contract is the same.
+ */
 export function loadConfigFromEnv(input: AppConfigInput): AppConfig {
   return loadConfig(input, process.env);
 }

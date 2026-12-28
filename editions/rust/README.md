@@ -31,7 +31,7 @@ validates the first row only. An INTEGER beyond ±(2^53-1) into a
 number/integer field is `validation.range`, never a lossy float; a
 BLOB fails every schema type. Executor/closed/pool/constraint errors
 propagate unchanged and a SQL error outranks validation. Capability
-`data.typed_queries`. 40 data tests, 134 tests total.
+`data.typed_queries`. 40 data tests, 135 tests total.
 
 **Slice 7 — data layer I: SQL executor (SQLite) (2026-12-22).**
 New crate `crates/kian-data`, zero external crates: FFI directly to the
@@ -92,7 +92,7 @@ of that migration executes — the whole migration is pre-scanned before
 its transaction starts, so a COMMIT/ROLLBACK can never break the
 tracking insert's atomicity; earlier migrations stay applied and
 already-applied (skipped) migrations are not re-scanned. 38 data tests,
-134 tests total.
+135 tests total.
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `Profile::{Development,Test,Production}` (default development) with
@@ -102,7 +102,9 @@ win, in any order. `AppConfig::apply_env(pairs)` applies `KIAN_NAME`/
 `KIAN_PROFILE`/`KIAN_LOG_LEVEL`/`KIAN_SHUTDOWN_TIMEOUT_MS` overrides
 (env > explicit > profile defaults), unknown `KIAN_*` keys fail fast
 with `config.invalid`, `AppConfig::from_env(name)` reads the real
-environment. Capability registry (`app.capabilities()`,
+environment (a valid-UTF8 `KIAN_*` key with a non-UTF8 value fails
+fast with `config.invalid`; unrelated non-UTF8 pairs are skipped,
+never a panic). Capability registry (`app.capabilities()`,
 `app.require_capability(name)`): built-ins `config.profiles`,
 `error.problem`, `http.server`, `schema.validation`;
 unsupported/unknown is `capability.unsupported` (501), never a silent
@@ -131,7 +133,8 @@ the handler/middleware calls (`query()` — `+` is space, duplicates
 last-wins, bare key is `""`, strict percent-decoding: invalid
 percent/UTF-8 is `http.bad_request`, raw non-BMP preserved; `header()` —
 ASCII case-insensitive, duplicates join `", "`; `extract_params/
-extract_query/extract_headers(req, schema)` — no coercion;
+extract_query/extract_headers(req, schema)` — no coercion, a repeated
+param name (`/:id/:id`) collapses last-wins;
 `extract_json_body[_with]` — hand-written strict JSON parser, zero crates,
 Content-Type not required, primitive JSON accepted, empty/invalid JSON is
 `http.bad_request` with `reason` detail, lone surrogates and nesting

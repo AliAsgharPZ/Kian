@@ -296,14 +296,26 @@ fn capability_4_app_builtins_shortcut_status() {
 #[test]
 fn from_env_tolerates_non_utf8_environment() {
     // Kiwi review: std::env::vars() panics on any non-UTF8 pair.
+    // Contract: non-UTF8 keys and unrelated non-UTF8 pairs are
+    // skipped without panic, but a valid-UTF8 KIAN_* key with a
+    // non-UTF8 value fails fast with config.invalid (never silently
+    // dropped). One test, sequential phases: env mutation is global.
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
     let key = OsString::from_vec(b"KIAN_TEST_NON_UTF8_\xff".to_vec());
     let value = OsString::from_vec(vec![0xff, 0xfe]);
     std::env::set_var(&key, &value);
-    std::env::set_var("KIAN_TEST_NON_UTF8_VALUE", &value);
+    std::env::set_var("OTHER_NON_UTF8_VALUE", &value);
     let result = AppConfig::from_env("env-test");
     std::env::remove_var(&key);
-    std::env::remove_var("KIAN_TEST_NON_UTF8_VALUE");
+    std::env::remove_var("OTHER_NON_UTF8_VALUE");
     assert_eq!(result.expect("from_env must not panic").name, "env-test");
+
+    std::env::set_var("KIAN_NON_UTF8_VALUE", &value);
+    let result = AppConfig::from_env("env-test");
+    std::env::remove_var("KIAN_NON_UTF8_VALUE");
+    let err = result.expect_err("KIAN_* non-UTF8 value must fail fast");
+    assert_eq!(err.code, ErrorCode::ConfigInvalid);
+    assert_eq!(err.detail("key"), Some("KIAN_NON_UTF8_VALUE"));
+    assert_eq!(err.detail("expected"), Some("a UTF-8 value"));
 }

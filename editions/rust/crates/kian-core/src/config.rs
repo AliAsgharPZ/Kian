@@ -155,13 +155,33 @@ impl AppConfig {
     }
 
     /// Thin wrapper over `apply_env` reading the real process environment.
+    ///
+    /// Non-UTF8 contract: `vars_os`, never `vars()`, so no environment
+    /// pair can panic config loading (Kiwi review). A pair whose key is
+    /// not valid UTF-8, or whose key does not start with `KIAN_`, is
+    /// skipped. But a valid-UTF8 `KIAN_*` key with a non-UTF8 value is
+    /// a config error (`config.invalid`, fail-fast, alphabetically
+    /// first such key) — silently dropping a Kian setting would boot
+    /// with the wrong config. The TS edition reads `process.env`,
+    /// whose values are always strings, so this case cannot arise
+    /// there; the observable contract is the same.
     pub fn from_env(name: impl Into<String>) -> Result<Self> {
-        // vars_os, never vars(): a non-UTF8 key/value anywhere in the
-        // process environment must not panic config loading (Kiwi
-        // review). Non-UTF8 pairs are skipped, KIAN_* included.
-        let pairs: Vec<(String, String)> = std::env::vars_os()
-            .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-            .collect();
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        let mut non_utf8_kian: Vec<String> = Vec::new();
+        for (key, value) in std::env::vars_os() {
+            let Ok(key) = key.into_string() else {
+                continue;
+            };
+            match value.into_string() {
+                Ok(value) => pairs.push((key, value)),
+                Err(_) if key.starts_with("KIAN_") => non_utf8_kian.push(key),
+                Err(_) => {}
+            }
+        }
+        non_utf8_kian.sort_unstable();
+        if let Some(key) = non_utf8_kian.first() {
+            return Err(invalid(key, "a UTF-8 value"));
+        }
         Self::new(name).apply_env(&pairs)
     }
 }

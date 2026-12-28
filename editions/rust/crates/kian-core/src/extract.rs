@@ -82,14 +82,23 @@ pub fn header(req: &Request, name: &str) -> Option<String> {
 }
 
 fn string_map_value(pairs: Vec<(String, String)>) -> Value {
-    Value::Object(
-        pairs
-            .into_iter()
-            .map(|(k, v)| (k, Value::String(v)))
-            .collect(),
-    )
+    // Duplicate keys collapse last-wins (first position kept), exactly
+    // like query/JSON above and the TS edition's record assignment.
+    // Route params need this: `/:id/:id` on `/first/second` extracts
+    // `second`, never a duplicate-key validation failure.
+    let mut entries: Vec<(String, Value)> = Vec::new();
+    for (key, value) in pairs {
+        match entries.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = Value::String(value),
+            None => entries.push((key, Value::String(value))),
+        }
+    }
+    Value::Object(entries)
 }
 
+/// Route params validated against a schema; a param name repeated in
+/// the pattern (`/:id/:id`) collapses last-wins before validation,
+/// identical to the TS edition.
 pub fn extract_params(req: &Request, schema: &Schema) -> Result<Value> {
     parse(schema, &string_map_value(req.params.clone()))
 }

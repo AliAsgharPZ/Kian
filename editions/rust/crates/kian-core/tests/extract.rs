@@ -154,6 +154,40 @@ fn schema_extractors_no_coercion() {
 }
 
 #[test]
+fn duplicate_param_name_collapses_last_wins() {
+    // Kiwi re-review: `/:id/:id` on `/first/second` must extract
+    // `second` (TS record assignment), not fail validation on a
+    // duplicate key. Mirrored in the TS suite.
+    let schema = Schema::object(vec![("id", Schema::string())]).unwrap();
+    let mut r = req("/first/second");
+    r.params = vec![
+        ("id".into(), "first".into()),
+        ("id".into(), "second".into()),
+    ];
+    assert_eq!(
+        extract_params(&r, &schema).unwrap(),
+        Value::Object(vec![("id".into(), Value::String("second".into()))])
+    );
+    // Same through real routing.
+    let mut router = Router::new();
+    let schema = Schema::object(vec![("id", Schema::string())]).unwrap();
+    router
+        .get("/:id/:id", move |r| {
+            let value = extract_params(r, &schema)?;
+            let Value::Object(entries) = value else {
+                panic!("object expected");
+            };
+            let Value::String(id) = &entries[0].1 else {
+                panic!("string expected");
+            };
+            Ok(Response::json(200, format!("{{\"id\":\"{id}\"}}")))
+        })
+        .unwrap();
+    let res = router.dispatch(req("/first/second")).unwrap();
+    assert_eq!(res.body, "{\"id\":\"second\"}");
+}
+
+#[test]
 fn json_body_valid_empty_invalid_schema() {
     let mut r = req("/");
     r.body = Some("{\"a\":1}".into());

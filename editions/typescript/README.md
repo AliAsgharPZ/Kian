@@ -31,7 +31,7 @@ INTEGER beyond ±(2^53-1) into a number/integer field is
 `validation.range`, never a lossy float; a BLOB fails every schema
 type. Executor/closed/pool/constraint errors propagate unchanged and
 a SQL error outranks validation. Capability `data.typed_queries`.
-133 tests total (96 core + 37 data).
+134 tests total (97 core + 37 data).
 
 **Slice 7 — data layer I: SQL executor (2026-12-22).**
 New package `packages/data` (`@kian/data`, zero npm dependencies, built on
@@ -80,7 +80,7 @@ is a column named `like`/`glob`/`regexp`/`match` followed by
 `ESCAPE end` (`by LIKE like ESCAPE end END`) or a chained pattern
 operator (`by LIKE like LIKE end END`, likewise GLOB/REGEXP/MATCH)
 inside a trigger CASE are currently
-rejected with `data.invalid` in both editions. 133 tests total (96 core + 37 data).
+rejected with `data.invalid` in both editions. 134 tests total (97 core + 37 data).
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `profile: "development" | "test" | "production"` (default development)
@@ -89,7 +89,9 @@ with per-profile defaults (test: `warn`/1000 ms; production: `info`/
 win. `loadConfig(input, env)` applies `KIAN_NAME`/`KIAN_PROFILE`/
 `KIAN_LOG_LEVEL`/`KIAN_SHUTDOWN_TIMEOUT_MS` overrides (env > explicit >
 profile defaults), unknown `KIAN_*` keys fail fast with `config.invalid`,
-`loadConfigFromEnv` reads the real environment. Capability registry
+`loadConfigFromEnv` reads the real environment (`process.env`
+values are always strings, so the Rust non-UTF8 `KIAN_*` fail-fast
+case cannot arise here). Capability registry
 (`app.capabilities`, `app.requireCapability(name)`): built-ins
 `config.profiles`, `error.problem`, `http.server`, `schema.validation`;
 unsupported/unknown is `capability.unsupported` (501), never a silent
@@ -119,7 +121,8 @@ key). Extractors are manual functions the handler/middleware calls
 percent-decoding: invalid percent/UTF-8 is `http.bad_request`, raw
 non-BMP preserved, null-prototype map; `header()` — ASCII case-insensitive,
 duplicates join `", "`; `extractParams/extractQuery/extractHeaders(req,
-schema)` — no coercion; `extractJsonBody(req, schema?)` — Content-Type not
+schema)` — no coercion, a repeated param name (`/:id/:id`) collapses
+last-wins; `extractJsonBody(req, schema?)` — Content-Type not
 required, primitive JSON accepted, empty/invalid JSON is
 `http.bad_request` with `details.reason`, lone surrogates and nesting
 deeper than 128 rejected iteratively). Extractor errors put code + message

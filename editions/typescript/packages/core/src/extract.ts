@@ -86,6 +86,12 @@ export function header(req: KianRequest, name: string): string | undefined {
   return joined;
 }
 
+/**
+ * Route params validated against a schema. A param name repeated in
+ * the pattern (`/:id/:id` on `/first/second`) collapses last-wins in
+ * the router's record assignment, so it extracts `second` — the Rust
+ * edition collapses its param pairs identically before validation.
+ */
 export function extractParams<T>(req: KianRequest, schema: Schema<T>): T {
   return parse(schema, Object.assign(Object.create(null), req.params));
 }
