@@ -36,8 +36,13 @@ register/enqueue with `job.closed`, cancels queued work and resolves
 when running jobs finish. Structured codes `job.invalid` (400) /
 `job.not_found` (404) / `job.duplicate` (409) / `job.cancelled` (409)
 / `job.failed` (500) / `job.closed` (503) in the complete status
-mapping; capability `jobs.queue` is a built-in.
-152 tests total (115 core + 37 data).
+mapping; capability `jobs.queue` is a built-in. Huge delays/retry
+delays are chunked timers and never fire early; concurrency is a
+dispatch limit only (any positive integer, no threads), unlike
+Rust's 1024-worker cap; there is no drop-to-close, so a handler
+capturing the queue to enqueue follow-ups is fine and `close()`
+is the shutdown path.
+155 tests total (118 core + 37 data).
 
 **Slice 9 — data layer IIb: typed queries (2026-12-28).**
 `db.queryTyped(sql, params, schema)` / `db.queryOneTyped(...)` (also on

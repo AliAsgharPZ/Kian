@@ -434,3 +434,52 @@ test("jobs 18. capability jobs.queue built in; job error statuses", () => {
   assert.equal(errorStatus("job.failed"), 500);
   assert.equal(errorStatus("job.closed"), 503);
 });
+
+test("jobs 19. huge retryDelayMs never retries early (chunked timer)", async () => {
+  // Parity with the Rust slice-10 fix: a huge retry delay must not
+  // wrap around to due-now. TS chunks setTimeout above 2^31-1 ms.
+  const queue = new JobQueue();
+  let calls = 0;
+  queue.register("flaky", () => {
+    calls++;
+    throw new Error("boom");
+  });
+  const id = queue.enqueue("flaky", undefined, {
+    maxAttempts: 3,
+    retryDelayMs: Number.MAX_SAFE_INTEGER,
+  });
+  await sleep(50);
+  assert.equal(calls, 1, "no hot retry loop");
+  assert.equal(queue.status(id).state, "queued");
+  assert.equal(queue.status(id).attempts, 1);
+  assert.equal(queue.cancel(id), true);
+  assert.equal((await queue.wait(id)).state, "cancelled");
+  await queue.close();
+});
+
+test("jobs 20. huge concurrency is accepted (no worker threads to spawn)", async () => {
+  // Unlike Rust (real threads, capped at 1024 with job.failed), TS
+  // concurrency is only a dispatch limit: any positive integer is
+  // accepted and nothing is pre-allocated.
+  const queue = new JobQueue({ concurrency: Number.MAX_SAFE_INTEGER });
+  queue.register("work", () => {});
+  const id = queue.enqueue("work");
+  assert.equal((await queue.wait(id)).state, "succeeded");
+  await queue.close();
+});
+
+test("jobs 21. handler capturing the queue can enqueue follow-ups", async () => {
+  // No drop-to-close in TS and no WeakJobQueue equivalent needed:
+  // the capture cycle is garbage-collected, and explicit close()
+  // remains the shutdown path.
+  const queue = new JobQueue();
+  queue.register("second", () => {});
+  queue.register("first", () => {
+    queue.enqueue("second");
+  });
+  const id = queue.enqueue("first");
+  assert.equal((await queue.wait(id)).state, "succeeded");
+  await queue.drain();
+  assert.equal(queue.status("job-2").state, "succeeded");
+  await queue.close();
+});
