@@ -2189,3 +2189,125 @@ fn typed_queries_inside_transactions() {
     );
     db.close().expect("close");
 }
+
+// --- Slice 8 amendment vectors (Sam review): transaction control in a
+// migration is rejected before any statement of that migration runs.
+// The same vectors run in the TypeScript edition's test/data.test.ts.
+#[test]
+fn migrations_transaction_control_rejected_before_execution() {
+    let create = "CREATE TABLE t1 (v INTEGER)";
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        // COMMIT mid-migration, before a failing statement (Sam's vector).
+        (
+            vec![create, "COMMIT", "INSERT INTO missing_t VALUES (1)"],
+            "COMMIT",
+        ),
+        (vec![create, "ROLLBACK"], "ROLLBACK"),
+        // Trailing COMMIT / END (SQLite's COMMIT synonym).
+        (vec![create, "COMMIT"], "COMMIT"),
+        (vec![create, "COMMIT TRANSACTION"], "COMMIT"),
+        (vec![create, "END TRANSACTION"], "END"),
+        (vec![create, "BEGIN IMMEDIATE"], "BEGIN"),
+        (vec![create, "SAVEPOINT s", "RELEASE s"], "SAVEPOINT"),
+        (vec![create, "RELEASE s"], "RELEASE"),
+        (vec![create, "RELEASE SAVEPOINT s"], "RELEASE"),
+        (vec![create, "ROLLBACK TO s"], "ROLLBACK"),
+        // Detection: comments, BOM, whitespace and case before the keyword.
+        (vec![create, "-- note\ncommit"], "COMMIT"),
+        (vec![create, "/* note */ COMMIT"], "COMMIT"),
+        (vec![create, "\u{FEFF}COMMIT"], "COMMIT"),
+        (vec![create, "  CoMmIt"], "COMMIT"),
+    ];
+    for (statements, keyword) in cases {
+        let db = memory(2);
+        let error = err(db.migrate(&[migration("001_tx", &statements)]));
+        assert_eq!(error.code, ErrorCode::DataInvalid, "{statements:?}");
+        assert_eq!(
+            error.message,
+            format!("Transaction control ({keyword}) is not allowed in a migration statement."),
+            "{statements:?}"
+        );
+        // Nothing of the migration ran: no t1, tracking untouched.
+        let tables: Vec<Option<SqlValue>> = db
+            .query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+                &[],
+            )
+            .expect("tables")
+            .iter()
+            .map(|row| row.get("name").cloned())
+            .collect();
+        assert_eq!(
+            tables,
+            vec![Some(text("_kian_migrations"))],
+            "{statements:?}"
+        );
+        assert!(applied_rows(&db).is_empty(), "{statements:?}");
+    }
+
+    // A multi-statement string hiding COMMIT is the executor's
+    // one-statement data.invalid, also with no partial state.
+    let multi = memory(2);
+    let error = err(multi.migrate(&[migration(
+        "001_multi",
+        &["CREATE TABLE t1 (v INTEGER); COMMIT"],
+    )]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    assert_eq!(error.message, "Only one SQL statement is allowed.");
+    assert_eq!(
+        err(multi.query("SELECT v FROM t1", &[])).code,
+        ErrorCode::DataQueryFailed
+    );
+    assert!(applied_rows(&multi).is_empty());
+
+    // Earlier migrations stay applied; the rejected one leaves nothing.
+    let db = memory(2);
+    let error = err(db.migrate(&[
+        migration("001_ok", &["CREATE TABLE ok_t (v INTEGER)"]),
+        migration("002_tx", &[create, "COMMIT"]),
+        migration("003_later", &["CREATE TABLE later_t (v INTEGER)"]),
+    ]));
+    assert_eq!(error.code, ErrorCode::DataInvalid);
+    db.execute("INSERT INTO ok_t VALUES (1)", &[])
+        .expect("first migration table exists");
+    assert_eq!(
+        err(db.query("SELECT v FROM t1", &[])).code,
+        ErrorCode::DataQueryFailed
+    );
+    assert_eq!(
+        err(db.query("SELECT v FROM later_t", &[])).code,
+        ErrorCode::DataQueryFailed
+    );
+    assert_eq!(
+        applied_rows(&db),
+        vec![(Some(text("001_ok")), Some(SqlValue::Integer(1)))]
+    );
+    // Already-applied migrations are skipped without re-scanning their
+    // (never executed) statements.
+    let result = db
+        .migrate(&[migration("001_ok", &["COMMIT"])])
+        .expect("skipped without re-scan");
+    assert!(result.applied.is_empty());
+    assert_eq!(result.skipped, ["001_ok"]);
+
+    // No false positives: columns/literals named like the keywords and a
+    // trigger's BEGIN...END apply normally.
+    let fine = memory(2);
+    let result = fine
+        .migrate(&[migration(
+            "001_fine",
+            &[
+                "CREATE TABLE t (\"commit\" INTEGER, begin TEXT, release TEXT)",
+                "INSERT INTO t VALUES (1, 'COMMIT', 'ROLLBACK')",
+                "CREATE TABLE log (v TEXT)",
+                "CREATE TRIGGER trg AFTER INSERT ON t BEGIN INSERT INTO log VALUES (NEW.begin); END",
+            ],
+        )])
+        .expect("keyword-named columns apply");
+    assert_eq!(result.applied, ["001_fine"]);
+    let row = fine
+        .query_one("SELECT \"commit\" AS c, begin AS b FROM t", &[])
+        .expect("row")
+        .expect("one row");
+    assert_eq!(row.get("b"), Some(&text("COMMIT")));
+}

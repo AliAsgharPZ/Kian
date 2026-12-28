@@ -1431,3 +1431,107 @@ test("data 36. typed queries inside transactions, facade expiry", () => {
     "data.closed",
   );
 });
+
+// --- Slice 8 amendment vectors (Sam review): transaction control in a
+// migration is rejected before any statement of that migration runs.
+// The same vectors run in the Rust edition's tests/data.rs.
+test("data 37. migration transaction control rejected before execution", () => {
+  const create = "CREATE TABLE t1 (v INTEGER)";
+  const cases: Array<[string[], string]> = [
+    // COMMIT mid-migration, before a failing statement (Sam's vector).
+    [[create, "COMMIT", "INSERT INTO missing_t VALUES (1)"], "COMMIT"],
+    [[create, "ROLLBACK"], "ROLLBACK"],
+    // Trailing COMMIT / END (SQLite's COMMIT synonym).
+    [[create, "COMMIT"], "COMMIT"],
+    [[create, "COMMIT TRANSACTION"], "COMMIT"],
+    [[create, "END TRANSACTION"], "END"],
+    [[create, "BEGIN IMMEDIATE"], "BEGIN"],
+    [[create, "SAVEPOINT s", "RELEASE s"], "SAVEPOINT"],
+    [[create, "RELEASE s"], "RELEASE"],
+    [[create, "RELEASE SAVEPOINT s"], "RELEASE"],
+    [[create, "ROLLBACK TO s"], "ROLLBACK"],
+    // Detection: comments, BOM, whitespace and case before the keyword.
+    [[create, "-- note\ncommit"], "COMMIT"],
+    [[create, "/* note */ COMMIT"], "COMMIT"],
+    [[create, "\uFEFFCOMMIT"], "COMMIT"],
+    [[create, "  CoMmIt"], "COMMIT"],
+  ];
+  for (const [statements, keyword] of cases) {
+    const db = mem();
+    const err = errOf(() => db.migrate([{ id: "001-tx", statements }]));
+    assert.equal(err.code, "data.invalid", JSON.stringify(statements));
+    assert.equal(
+      err.message,
+      `Transaction control (${keyword}) is not allowed in a migration statement.`,
+    );
+    // Nothing of the migration ran: no t1, tracking untouched.
+    assert.deepEqual(
+      db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").map((r) => r.name),
+      ["_kian_migrations"],
+      JSON.stringify(statements),
+    );
+    assert.deepEqual(db.query("SELECT id, seq FROM _kian_migrations"), []);
+    db.close();
+  }
+
+  // A multi-statement string hiding COMMIT is the executor's
+  // one-statement data.invalid, also with no partial state.
+  const multi = mem();
+  const multiErr = errOf(() =>
+    multi.migrate([{ id: "001-multi", statements: ["CREATE TABLE t1 (v INTEGER); COMMIT"] }]),
+  );
+  assert.equal(multiErr.code, "data.invalid");
+  assert.equal(multiErr.message, "Only one SQL statement is allowed.");
+  assert.deepEqual(
+    multi.query("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r.name),
+    ["_kian_migrations"],
+  );
+  assert.deepEqual(multi.query("SELECT id, seq FROM _kian_migrations"), []);
+  multi.close();
+
+  // Earlier migrations stay applied; the rejected one leaves nothing.
+  const db = mem();
+  const err = errOf(() =>
+    db.migrate([
+      { id: "001-ok", statements: ["CREATE TABLE ok_t (v INTEGER)"] },
+      { id: "002-tx", statements: [create, "COMMIT"] },
+      { id: "003-later", statements: ["CREATE TABLE later_t (v INTEGER)"] },
+    ]),
+  );
+  assert.equal(err.code, "data.invalid");
+  assert.deepEqual(
+    db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").map((r) => r.name),
+    ["_kian_migrations", "ok_t"],
+  );
+  assert.deepEqual(
+    db.query("SELECT id, seq FROM _kian_migrations").map((r) => ({ ...r })),
+    [{ id: "001-ok", seq: 1 }],
+  );
+  // Already-applied migrations are skipped without re-scanning their
+  // (never executed) statements.
+  assert.deepEqual(db.migrate([{ id: "001-ok", statements: ["COMMIT"] }]), {
+    applied: [],
+    skipped: ["001-ok"],
+  });
+  db.close();
+
+  // No false positives: columns/literals named like the keywords and a
+  // trigger's BEGIN...END apply normally.
+  const fine = mem();
+  assert.deepEqual(
+    fine.migrate([
+      {
+        id: "001-fine",
+        statements: [
+          'CREATE TABLE t ("commit" INTEGER, begin TEXT, release TEXT)',
+          "INSERT INTO t VALUES (1, 'COMMIT', 'ROLLBACK')",
+          "CREATE TABLE log (v TEXT)",
+          "CREATE TRIGGER trg AFTER INSERT ON t BEGIN INSERT INTO log VALUES (NEW.begin); END",
+        ],
+      },
+    ]),
+    { applied: ["001-fine"], skipped: [] },
+  );
+  assert.equal(fine.queryOne('SELECT "commit" AS c, begin AS b FROM t')?.b, "COMMIT");
+  fine.close();
+});

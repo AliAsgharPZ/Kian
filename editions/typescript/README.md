@@ -31,7 +31,7 @@ INTEGER beyond ±(2^53-1) into a number/integer field is
 `validation.range`, never a lossy float; a BLOB fails every schema
 type. Executor/closed/pool/constraint errors propagate unchanged and
 a SQL error outranks validation. Capability `data.typed_queries`.
-130 tests total (94 core + 36 data).
+131 tests total (94 core + 37 data).
 
 **Slice 7 — data layer I: SQL executor (2026-12-22).**
 New package `packages/data` (`@kian/data`, zero npm dependencies, built on
@@ -53,6 +53,13 @@ in its own immediate transaction recorded in `_kian_migrations(id, seq)`,
 already-applied ids are skipped, an applied id missing from the list is
 `data.invalid`, and a failing migration rolls back fully while earlier
 ones stay applied; returns `{applied, skipped}` in list order.
+Transaction-control statements (BEGIN/COMMIT/END/ROLLBACK/SAVEPOINT/
+RELEASE as a statement's first token, after whitespace/BOM/comments,
+case-insensitive) are rejected with `data.invalid` before any statement
+of that migration executes — the whole migration is pre-scanned before
+its transaction starts, so a COMMIT/ROLLBACK can never break the
+tracking insert's atomicity; earlier migrations stay applied and
+already-applied (skipped) migrations are not re-scanned.
 Parity rules (FireFox re-review): integer parameters bind as INTEGER,
 `changes` counts direct INSERT/UPDATE/DELETE only (0 for SELECT/PRAGMA/
 DDL/EXPLAIN/REPLACE/VALUES, never stale, trigger/FK-cascade side effects
@@ -69,10 +76,11 @@ like any named parameter, and columns named `by`/`like`/`glob`/
 escape-char right before the CASE-closing END — do not swallow the
 next statement. Known residual (identical in both editions, false
 rejection, no divergence): valid SQLite forms where the pattern itself
-is a column named `like`/`glob` followed by `ESCAPE end`
-(`by LIKE like ESCAPE end END`) or a chained LIKE
-(`by LIKE like LIKE end END`) inside a trigger CASE are currently
-rejected with `data.invalid` in both editions. 130 tests total (94 core + 36 data).
+is a column named `like`/`glob`/`regexp`/`match` followed by
+`ESCAPE end` (`by LIKE like ESCAPE end END`) or a chained pattern
+operator (`by LIKE like LIKE end END`, likewise GLOB/REGEXP/MATCH)
+inside a trigger CASE are currently
+rejected with `data.invalid` in both editions. 131 tests total (94 core + 37 data).
 
 **Slice 6 — config profiles & capabilities (2026-12-21).**
 `profile: "development" | "test" | "production"` (default development)

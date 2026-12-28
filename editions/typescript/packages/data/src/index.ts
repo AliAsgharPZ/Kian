@@ -517,6 +517,23 @@ function scanSql(sql: unknown): Scan {
   return { paramCount, verb: mainVerb(tokens), fault };
 }
 
+/**
+ * Slice 8 amendment (Sam review): the transaction-control keyword a
+ * migration statement starts with, if any. Detection is the first
+ * token of the statement under the slice-7 tokenizer — SQLite
+ * whitespace, a BOM at a token start and -- / block comments before
+ * it are skipped, ASCII case is folded, and strings/quoted
+ * identifiers are literal tokens, never keywords — so BEGIN /
+ * COMMIT / END / ROLLBACK / SAVEPOINT / RELEASE (including forms
+ * like COMMIT TRANSACTION, ROLLBACK TO x, RELEASE SAVEPOINT x) are
+ * caught, while a column named `commit` or the literal 'COMMIT'
+ * inside a statement is not. Same rule in the Rust edition.
+ */
+function migrationTxControl(sql: string): string | undefined {
+  const first = wordAt(tokenize(sql).tokens, 0);
+  return first !== undefined && TX_CONTROL.has(first) ? first : undefined;
+}
+
 function validateParams(
   params: readonly SqlValue[] | undefined,
   scan: Scan,
@@ -1053,6 +1070,15 @@ export class Database {
    * back fully, earlier ones stay applied, later ones are not attempted,
    * and the original error propagates unchanged. `seq` is the 1-based
    * position in the supplied list at apply time.
+   *
+   * Transaction-control statements (BEGIN/COMMIT/END/ROLLBACK/
+   * SAVEPOINT/RELEASE as a statement's first token) are rejected with
+   * `data.invalid` before any statement of that migration executes:
+   * the whole migration is pre-scanned before its transaction starts,
+   * so a COMMIT/ROLLBACK can never commit or roll back the migration
+   * transaction out from under the tracking insert. Earlier migrations
+   * in the list stay applied; already-applied (skipped) migrations are
+   * not re-scanned, since their statements never run.
    */
   migrate(migrations: readonly Migration[]): MigrationResult {
     const list = validateMigrations(migrations);
@@ -1084,6 +1110,14 @@ export class Database {
       if (alreadyApplied.has(migration.id)) {
         skipped.push(migration.id);
         return;
+      }
+      for (const statement of migration.statements) {
+        const keyword = migrationTxControl(statement);
+        if (keyword !== undefined) {
+          throw invalid(
+            `Transaction control (${keyword.toUpperCase()}) is not allowed in a migration statement.`,
+          );
+        }
       }
       this.transaction(
         (tx) => {

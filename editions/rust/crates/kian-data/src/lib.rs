@@ -1284,6 +1284,26 @@ fn scan_sql(sql: &str) -> Result<Scan> {
     })
 }
 
+/// Slice 8 amendment (Sam review): the transaction-control keyword a
+/// migration statement starts with, if any. Detection is the first
+/// token of the statement under the slice-7 tokenizer — SQLite
+/// whitespace, a BOM at a token start and -- / block comments before
+/// it are skipped, ASCII case is folded, and strings/quoted
+/// identifiers are literal tokens, never keywords — so BEGIN /
+/// COMMIT / END / ROLLBACK / SAVEPOINT / RELEASE (including forms
+/// like COMMIT TRANSACTION, ROLLBACK TO x, RELEASE SAVEPOINT x) are
+/// caught, while a column named `commit` or the literal 'COMMIT'
+/// inside a statement is not. Same rule in the TypeScript edition.
+fn migration_tx_control(sql: &str) -> Option<String> {
+    let (tokens, _, _, _) = tokenize(sql);
+    match word_at(&tokens, 0) {
+        Some(keyword @ ("begin" | "commit" | "end" | "rollback" | "savepoint" | "release")) => {
+            Some(keyword.to_string())
+        }
+        _ => None,
+    }
+}
+
 /// Parameter validation, before prepare: scan fault first, then count,
 /// then types. Identical to the TypeScript edition.
 fn validate_params(params: &[SqlValue], scan: &Scan) -> Result<()> {
@@ -1708,8 +1728,16 @@ impl Database {
     /// slice-7 executor (no parameters), then the tracking insert, then
     /// commit — so a failing migration rolls back fully, its original
     /// error propagates unchanged, earlier migrations stay applied and
-    /// later ones are not attempted. An empty list is valid: it creates
-    /// the tracking table and applies/skips nothing. A closed database
+    /// later ones are not attempted. Transaction-control statements
+    /// (BEGIN/COMMIT/END/ROLLBACK/SAVEPOINT/RELEASE as a statement's
+    /// first token) are rejected with `data.invalid` before any
+    /// statement of that migration executes: the whole migration is
+    /// pre-scanned before its transaction starts, so a COMMIT/ROLLBACK
+    /// can never commit or roll back the migration transaction out
+    /// from under the tracking insert. Earlier migrations in the list
+    /// stay applied; already-applied (skipped) migrations are not
+    /// re-scanned, since their statements never run. An empty list is
+    /// valid: it creates the tracking table and applies/skips nothing. A closed database
     /// with a valid list is `data.closed`.
     pub fn migrate(&self, migrations: &[Migration]) -> Result<MigrationResult> {
         validate_migrations(migrations)?;
@@ -1738,6 +1766,14 @@ impl Database {
             if already_applied.contains(&migration.id) {
                 result.skipped.push(migration.id.clone());
                 continue;
+            }
+            for statement in &migration.statements {
+                if let Some(keyword) = migration_tx_control(statement) {
+                    return Err(invalid(format!(
+                        "Transaction control ({}) is not allowed in a migration statement.",
+                        keyword.to_ascii_uppercase()
+                    )));
+                }
             }
             let seq = (index + 1) as i64;
             self.transaction(TransactionMode::Immediate, |tx| {
