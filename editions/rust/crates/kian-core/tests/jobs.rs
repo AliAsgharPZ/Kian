@@ -567,3 +567,76 @@ fn panicking_handler_fails_job_not_worker() {
     assert_eq!(queue.wait(&next).unwrap().state, JobState::Succeeded);
     queue.close();
 }
+
+#[test]
+fn huge_retry_delay_saturates_instead_of_retrying_immediately() {
+    // Kiwi review: Duration::MAX retry_delay must not wrap to due-now.
+    let queue = JobQueue::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_handler = Arc::clone(&calls);
+    queue
+        .register("flaky", move |_, _| {
+            calls_in_handler.fetch_add(1, Ordering::SeqCst);
+            Err(KianError::new(ErrorCode::HandlerError, "boom"))
+        })
+        .unwrap();
+    let id = queue
+        .enqueue(
+            "flaky",
+            Value::Null,
+            JobOptions::default()
+                .with_max_attempts(3)
+                .with_retry_delay(Duration::MAX),
+        )
+        .unwrap();
+    wait_for(&queue, &id, |s| {
+        s.attempts == 1 && s.state == JobState::Queued
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "no hot retry loop");
+    let status = queue.status(&id).unwrap();
+    assert_eq!(status.state, JobState::Queued);
+    assert_eq!(status.attempts, 1);
+    assert!(queue.cancel(&id).unwrap());
+    assert_eq!(queue.wait(&id).unwrap().state, JobState::Cancelled);
+    queue.close();
+}
+
+#[test]
+fn huge_concurrency_errors_instead_of_panicking() {
+    // Kiwi review: Vec::with_capacity(usize::MAX) panicked; the API
+    // must return job.failed naming the concurrency key.
+    let err = JobQueue::with_concurrency(usize::MAX).unwrap_err();
+    assert_eq!(err.code, ErrorCode::JobFailed);
+    assert_eq!(err.detail("key"), Some("concurrency"));
+}
+
+#[test]
+fn weak_handle_in_handler_does_not_defeat_drop_to_close() {
+    // Kiwi review: a handler capturing a strong clone keeps the queue
+    // alive forever; capturing WeakJobQueue must let drop-to-close
+    // shut the workers down and release the queue.
+    let queue = JobQueue::new();
+    let weak = queue.downgrade();
+    let weak_in_handler = weak.clone();
+    queue
+        .register("followup", move |_, _| {
+            // The follow-up pattern: upgrade only while alive.
+            let _alive = weak_in_handler.upgrade();
+            Ok(Value::Null)
+        })
+        .unwrap();
+    let id = queue
+        .enqueue("followup", Value::Null, JobOptions::default())
+        .unwrap();
+    assert_eq!(queue.wait(&id).unwrap().state, JobState::Succeeded);
+    drop(queue);
+    let deadline = Instant::now() + TIMEOUT;
+    while weak.upgrade().is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "queue never released after dropping the last strong handle"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}

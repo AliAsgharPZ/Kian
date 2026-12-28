@@ -29,7 +29,7 @@ pub use extract::{
     header, query,
 };
 pub use http::{HttpServer, ServerConfig, ServerState};
-pub use jobs::{JobContext, JobHandler, JobOptions, JobQueue, JobState, JobStatus};
+pub use jobs::{JobContext, JobHandler, JobOptions, JobQueue, JobState, JobStatus, WeakJobQueue};
 pub use log::{LogLevel, LogRecord, Logger, MemorySink, Sink, StderrSink};
 pub use problem::{
     error_status, generate_request_id, is_valid_request_id, problem_response, resolve_request_id,

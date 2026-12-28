@@ -43,8 +43,13 @@ register/enqueue with `job.closed`, cancels queued jobs, lets running
 jobs finish (a failure after close starts no new attempt and ends
 `cancelled` while attempts remain) and blocks until workers join
 (from inside a handler it only initiates closing); dropping the last
-handle closes without blocking. Capability `jobs.queue` is a new
-built-in. 16 jobs tests, 111 core tests, 151 tests total.
+handle closes without blocking; a handler capturing a strong clone
+defeats that, so handlers capture `WeakJobQueue`
+(`queue.downgrade()`) instead. Huge delays/retry delays saturate
+to a far future instead of wrapping to due-now, and concurrency
+above 1024 workers is `job.failed`, never a panic. Capability
+`jobs.queue` is a new built-in. 19 jobs tests, 114 core tests,
+154 tests total.
 
 **Slice 9 — data layer IIb: typed queries (2026-12-28).**
 `db.query_typed(sql, params, &schema)` / `db.query_one_typed(...)`

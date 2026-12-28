@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
@@ -201,6 +201,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Upper bound on worker threads. Beyond this the pool cannot be
+/// started in practice, so `with_concurrency` reports `job.failed`
+/// instead of attempting (or pre-allocating for) an absurd pool.
+const MAX_WORKERS: usize = 1024;
+
+/// Instant `delay` from now, saturating to a far future (one year)
+/// when the delay overflows `Instant` — a huge delay must never wrap
+/// around to "due now" (Kiwi review, slice 10).
+fn ready_instant(delay: Duration) -> Instant {
+    Instant::now()
+        .checked_add(delay)
+        .unwrap_or_else(|| Instant::now() + Duration::from_secs(365 * 24 * 3600))
+}
+
 fn invalid(key: &str, expected: &str) -> KianError {
     KianError::new(
         ErrorCode::JobInvalid,
@@ -256,6 +270,13 @@ impl Inner {
 /// cancelled, running jobs finish, workers exit) without blocking.
 /// [`JobQueue::close`] does the same and blocks until running jobs
 /// are done and the workers have joined.
+///
+/// Caveat: a handler that captures a `JobQueue` clone (the natural
+/// pattern for enqueueing follow-ups) keeps a handle alive inside
+/// the queue itself, so dropping every external handle never
+/// triggers drop-to-close and the workers idle until `close()` is
+/// called from somewhere. Capture a [`WeakJobQueue`] instead
+/// ([`JobQueue::downgrade`]) to avoid the cycle.
 pub struct JobQueue {
     inner: Arc<Inner>,
 }
@@ -274,6 +295,32 @@ impl Drop for JobQueue {
         if self.inner.handles.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.inner.initiate_close();
         }
+    }
+}
+
+/// Weak handle to a [`JobQueue`]: does not keep the queue alive, so
+/// a handler capturing one does not defeat drop-to-close. Upgrade
+/// inside the handler to enqueue follow-ups; after the last strong
+/// handle is dropped the queue is closed (or gone) and upgrade
+/// returns `None` or a handle to the closed queue.
+#[derive(Clone)]
+pub struct WeakJobQueue {
+    inner: Weak<Inner>,
+}
+
+impl WeakJobQueue {
+    pub fn upgrade(&self) -> Option<JobQueue> {
+        let inner = self.inner.upgrade()?;
+        inner.handles.fetch_add(1, Ordering::SeqCst);
+        Some(JobQueue { inner })
+    }
+}
+
+impl std::fmt::Debug for WeakJobQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WeakJobQueue")
+            .field("alive", &self.inner.strong_count().gt(&0))
+            .finish()
     }
 }
 
@@ -302,6 +349,15 @@ impl JobQueue {
         if concurrency == 0 {
             return Err(invalid("concurrency", "a positive integer"));
         }
+        if concurrency > MAX_WORKERS {
+            return Err(KianError::new(
+                ErrorCode::JobFailed,
+                format!(
+                    "Could not start job worker thread: concurrency {concurrency} exceeds the maximum of {MAX_WORKERS} workers."
+                ),
+            )
+            .with_detail("key", "concurrency"));
+        }
         let inner = Arc::new(Inner {
             state: Mutex::new(State {
                 handlers: HashMap::new(),
@@ -318,8 +374,8 @@ impl JobQueue {
             concurrency,
             handles: AtomicUsize::new(1),
         });
-        let mut workers = Vec::with_capacity(concurrency);
-        let mut worker_ids = Vec::with_capacity(concurrency);
+        let mut workers = Vec::new();
+        let mut worker_ids = Vec::new();
         for index in 0..concurrency {
             let worker_inner = Arc::clone(&inner);
             match thread::Builder::new()
@@ -358,6 +414,15 @@ impl JobQueue {
 
     pub fn concurrency(&self) -> usize {
         self.inner.concurrency
+    }
+
+    /// Weak handle that does not keep the queue alive; capture this
+    /// in handlers instead of a `JobQueue` clone so drop-to-close
+    /// still works.
+    pub fn downgrade(&self) -> WeakJobQueue {
+        WeakJobQueue {
+            inner: Arc::downgrade(&self.inner),
+        }
     }
 
     pub fn is_closed(&self) -> bool {
@@ -432,9 +497,7 @@ impl JobQueue {
                 }
             },
         };
-        let ready_at = Instant::now()
-            .checked_add(options.delay)
-            .unwrap_or_else(|| Instant::now() + Duration::from_secs(365 * 24 * 3600));
+        let ready_at = ready_instant(options.delay);
         let order = state.next_order;
         state.next_order += 1;
         state.jobs.insert(
@@ -672,9 +735,7 @@ fn worker_loop(inner: &Arc<Inner>) {
                         record.error = Some((err.code, err.message));
                         if record.attempts < record.max_attempts && !closed {
                             record.state = JobState::Queued;
-                            record.ready_at = Instant::now()
-                                .checked_add(record.retry_delay)
-                                .unwrap_or_else(Instant::now);
+                            record.ready_at = ready_instant(record.retry_delay);
                             requeue = true;
                         } else if record.attempts < record.max_attempts {
                             // Closed while running: no new attempt
