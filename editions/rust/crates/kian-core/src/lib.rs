@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod auth;
 pub mod capability;
 pub mod config;
 pub mod error;
@@ -18,6 +19,13 @@ pub mod router;
 pub mod schema;
 
 pub use app::{App, AppState};
+pub use auth::{
+    auth_middleware, current_roles, current_subject, hash_password, password_needs_rehash,
+    require_roles, sign_token, verify_password, verify_token, AuthMiddlewareOptions, Session,
+    SessionStore, SessionStoreOptions, SignTokenOptions, TokenClaims, VerifyTokenOptions,
+    DEFAULT_PASSWORD_ITERATIONS, DEFAULT_SESSION_ABSOLUTE_TTL_SEC, DEFAULT_SESSION_TTL_SEC,
+    DEFAULT_TOKEN_EXPIRES_IN_SEC,
+};
 pub use capability::{
     builtin_registry, is_valid_capability_name, Capability, CapabilityRegistry,
     BUILTIN_CAPABILITIES,

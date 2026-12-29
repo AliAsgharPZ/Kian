@@ -24,6 +24,7 @@ export const BUILTIN_CAPABILITIES: readonly string[] = [
   "http.server",
   "schema.validation",
   "jobs.queue",
+  "auth.core",
 ];
 
 export class CapabilityRegistry {

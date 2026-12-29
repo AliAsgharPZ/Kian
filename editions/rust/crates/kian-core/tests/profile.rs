@@ -274,6 +274,7 @@ fn capability_4_app_builtins_shortcut_status() {
     assert_eq!(
         names,
         [
+            "auth.core",
             "config.profiles",
             "error.problem",
             "http.server",

@@ -27,7 +27,11 @@ export type ErrorCode =
   | "job.duplicate"
   | "job.cancelled"
   | "job.failed"
-  | "job.closed";
+  | "job.closed"
+  | "auth.invalid"
+  | "auth.unauthenticated"
+  | "auth.forbidden"
+  | "auth.expired";
 
 export interface KianErrorOptions {
   cause?: unknown;

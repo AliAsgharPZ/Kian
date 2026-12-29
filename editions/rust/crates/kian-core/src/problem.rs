@@ -40,6 +40,10 @@ pub fn error_status(code: ErrorCode) -> u16 {
         ErrorCode::JobCancelled => 409,
         ErrorCode::JobFailed => 500,
         ErrorCode::JobClosed => 503,
+        ErrorCode::AuthInvalid => 400,
+        ErrorCode::AuthUnauthenticated => 401,
+        ErrorCode::AuthForbidden => 403,
+        ErrorCode::AuthExpired => 401,
     }
 }
 

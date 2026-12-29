@@ -214,6 +214,7 @@ test("capability 3. duplicate and invalid registration errors", () => {
 test("capability 4. app built-ins, require shortcut, status mapping", () => {
   const app = createApp({ name: "x", profile: "production" });
   assert.deepEqual(app.capabilities.list(), [
+    { name: "auth.core", supported: true },
     { name: "config.profiles", supported: true },
     { name: "error.problem", supported: true },
     { name: "http.server", supported: true },

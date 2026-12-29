@@ -13,12 +13,13 @@ pub struct Capability {
 }
 
 /// Capabilities every App reports as supported from birth.
-pub const BUILTIN_CAPABILITIES: [&str; 5] = [
+pub const BUILTIN_CAPABILITIES: [&str; 6] = [
     "config.profiles",
     "error.problem",
     "http.server",
     "schema.validation",
     "jobs.queue",
+    "auth.core",
 ];
 
 pub fn is_valid_capability_name(name: &str) -> bool {

@@ -16,6 +16,33 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slice 11 — authentication core (2026-12-29).**
+Three backend capabilities in `@kian/core`, zero dependencies.
+Passwords: `hashPassword(password, {iterations, salt})` is
+PBKDF2-HMAC-SHA256 (default 600,000 iterations, 16-byte random salt)
+encoded `kian-pbkdf2-sha256$v1$<iterations>$<salt>$<hash>` (base64url,
+no padding); `verifyPassword` compares in constant time and returns
+false for any malformed encoding, never throws;
+`passwordNeedsRehash` flags malformed or below-target encodings.
+Tokens: `signToken(secret, {subject, roles, claims, issuer, audience,
+expiresInSec, notBeforeSec, nowSec})` mints a compact
+header.payload.signature token (HMAC-SHA256, header exactly
+`{"alg":"HS256","typ":"KIAN"}`, normative payload field order, custom
+string claims sorted); `verifyToken` checks structure, signature
+(constant time), expiry (`auth.expired`), not-before, issued-at and
+issuer/audience in that order — duplicate payload keys, non-plain-
+decimal timestamps and tampering are `auth.unauthenticated`.
+Sessions: `new SessionStore({ttlSec, absoluteTtlSec})` issues
+`ses_` + 64 hex ids, stores only their SHA-256, sliding expiry via
+`get(id, {touch: true})` capped by the absolute lifetime, plus
+`revoke` / `revokeAll` / `prune` / `count`. `authMiddleware({secret,
+...})` requires exactly `Bearer <token>` and sets `auth.subject` /
+`auth.roles` / `auth.expires_at` context; `requireRoles(...)` guards
+roles (`auth.forbidden`); `currentSubject` / `currentRoles` read them
+back. Codes `auth.invalid` (400) / `auth.unauthenticated` (401) /
+`auth.forbidden` (403) / `auth.expired` (401); capability `auth.core`
+is a built-in. 179 tests total (142 core + 37 data).
+
 **Slice 10 — background jobs (2026-12-28).**
 `new JobQueue({concurrency})` (default 1) in `@kian/core`:
 `register(name, handler)` / `enqueue(name, payload, {id, maxAttempts,
@@ -182,7 +209,7 @@ in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host
 ```sh
 cd editions/typescript/packages/core
 npm install   # dev-only: typescript + @types/node
-npm test      # node:test, 115 tests
+npm test      # node:test, 142 tests
 npm run typecheck
 node examples/demo.ts   # 200 {"id":"42"}
 ```

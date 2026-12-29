@@ -48,6 +48,10 @@ test("problem 1. status mapping is complete for every code", () => {
     "job.cancelled": 409,
     "job.failed": 500,
     "job.closed": 503,
+    "auth.invalid": 400,
+    "auth.unauthenticated": 401,
+    "auth.forbidden": 403,
+    "auth.expired": 401,
   };
   for (const [code, status] of Object.entries(expected)) {
     assert.equal(errorStatus(code as ErrorCode), status, code);

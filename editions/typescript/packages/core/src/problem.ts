@@ -39,6 +39,10 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   "job.cancelled": 409,
   "job.failed": 500,
   "job.closed": 503,
+  "auth.invalid": 400,
+  "auth.unauthenticated": 401,
+  "auth.forbidden": 403,
+  "auth.expired": 401,
 };
 
 export function errorStatus(code: ErrorCode): number {

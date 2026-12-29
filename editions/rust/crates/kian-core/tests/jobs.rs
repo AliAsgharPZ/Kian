@@ -537,7 +537,7 @@ fn close_lets_running_finish_without_retry() {
 
 #[test]
 fn jobs_queue_capability_is_builtin() {
-    assert_eq!(BUILTIN_CAPABILITIES.last(), Some(&"jobs.queue"));
+    assert!(BUILTIN_CAPABILITIES.contains(&"jobs.queue"));
     assert!(builtin_registry().has("jobs.queue"));
     let app = App::new(AppConfig::new("x")).unwrap();
     app.require_capability("jobs.queue").unwrap();

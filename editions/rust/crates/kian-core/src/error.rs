@@ -32,6 +32,10 @@ pub enum ErrorCode {
     JobCancelled,
     JobFailed,
     JobClosed,
+    AuthInvalid,
+    AuthUnauthenticated,
+    AuthForbidden,
+    AuthExpired,
 }
 
 impl ErrorCode {
@@ -66,6 +70,10 @@ impl ErrorCode {
             ErrorCode::JobCancelled => "job.cancelled",
             ErrorCode::JobFailed => "job.failed",
             ErrorCode::JobClosed => "job.closed",
+            ErrorCode::AuthInvalid => "auth.invalid",
+            ErrorCode::AuthUnauthenticated => "auth.unauthenticated",
+            ErrorCode::AuthForbidden => "auth.forbidden",
+            ErrorCode::AuthExpired => "auth.expired",
         }
     }
 }

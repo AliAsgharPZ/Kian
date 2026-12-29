@@ -423,7 +423,7 @@ test("jobs 17. drain waits for delayed+running, resolves at once when idle", asy
 });
 
 test("jobs 18. capability jobs.queue built in; job error statuses", () => {
-  assert.equal(BUILTIN_CAPABILITIES[BUILTIN_CAPABILITIES.length - 1], "jobs.queue");
+  assert.ok(BUILTIN_CAPABILITIES.includes("jobs.queue"));
   assert.equal(builtinRegistry().has("jobs.queue"), true);
   const app = createApp({ name: "x" });
   app.requireCapability("jobs.queue");

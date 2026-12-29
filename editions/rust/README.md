@@ -16,6 +16,35 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slice 11 — authentication core (2026-12-29).**
+Three backend capabilities in `kian-core`, zero crates (SHA-256,
+HMAC-SHA256, PBKDF2, base64url and the strict payload JSON parser are
+hand-written; randomness from `/dev/urandom`, fail-closed).
+Passwords: `hash_password(password, iterations, salt)` is
+PBKDF2-HMAC-SHA256 (default 600,000 iterations, 16-byte random salt)
+encoded `kian-pbkdf2-sha256$v1$<iterations>$<salt>$<hash>` (base64url,
+no padding); `verify_password` compares in constant time and returns
+false for any malformed encoding; `password_needs_rehash` flags
+malformed or below-target encodings. Tokens:
+`sign_token(secret, SignTokenOptions)` mints a compact
+header.payload.signature token (HMAC-SHA256, header exactly
+`{"alg":"HS256","typ":"KIAN"}`, normative payload field order, custom
+string claims sorted); `verify_token` checks structure, signature
+(constant time), expiry (`auth.expired`), not-before, issued-at and
+issuer/audience in that order — duplicate payload keys, non-plain-
+decimal timestamps and tampering are `auth.unauthenticated`.
+Sessions: `SessionStore` (interior-mutable, `&self` methods) issues
+`ses_` + 64 hex ids, stores only their SHA-256, sliding expiry via
+`get(id, now, touch)` capped by the absolute lifetime, plus `revoke`
+/ `revoke_all` / `prune` / `count`. `auth_middleware(secret, options)`
+requires exactly `Bearer <token>` and sets `auth.subject` /
+`auth.roles` / `auth.expires_at` context; `require_roles(&[...])`
+guards roles (`auth.forbidden`); `current_subject` / `current_roles`
+read them back. Codes `auth.invalid` (400) / `auth.unauthenticated`
+(401) / `auth.forbidden` (403) / `auth.expired` (401); capability
+`auth.core` is a new built-in. 30 auth tests, 141 core tests, 181
+tests total.
+
 **Slice 10 — background jobs (2026-12-28).**
 `JobQueue` (cloneable handle, `new()` = 1 worker,
 `with_concurrency(n)`, `n == 0` is `job.invalid`
