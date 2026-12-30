@@ -382,6 +382,70 @@ impl Schema {
         })
     }
 
+
+    /// Slice 14: JSON Schema (OpenAPI 3.1 dialect) for this schema,
+    /// deterministic key order, identical to the TS edition.
+    pub fn json_schema(&self) -> Value {
+        fn obj(fields: Vec<(&str, Value)>) -> Value {
+            Value::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        }
+        match &self.kind {
+            Kind::String { min_length, max_length } => {
+                let mut fields = vec![("type", Value::from("string"))];
+                if let Some(min) = min_length { fields.push(("minLength", Value::Number(*min as f64))); }
+                if let Some(max) = max_length { fields.push(("maxLength", Value::Number(*max as f64))); }
+                obj(fields)
+            }
+            Kind::Number { integer, min, max } => {
+                let mut fields = vec![("type", Value::from(if *integer { "integer" } else { "number" }))];
+                if let Some(min) = min { fields.push(("minimum", Value::Number(*min))); }
+                if let Some(max) = max { fields.push(("maximum", Value::Number(*max))); }
+                obj(fields)
+            }
+            Kind::Boolean => obj(vec![("type", Value::from("boolean"))]),
+            Kind::Enum { values } => obj(vec![
+                ("type", Value::from("string")),
+                ("enum", Value::Array(values.iter().map(|v| Value::String(v.clone())).collect())),
+            ]),
+            Kind::Array { item, min_items, max_items } => {
+                let mut fields = vec![("type", Value::from("array")), ("items", item.json_schema())];
+                if let Some(min) = min_items { fields.push(("minItems", Value::Number(*min as f64))); }
+                if let Some(max) = max_items { fields.push(("maxItems", Value::Number(*max as f64))); }
+                obj(fields)
+            }
+            Kind::Object { fields } => {
+                let mut properties = Vec::new();
+                let mut required = Vec::new();
+                for (name, field) in fields {
+                    properties.push((name.clone(), field.json_schema()));
+                    if !matches!(field.kind, Kind::Optional(_) | Kind::Default { .. }) {
+                        required.push(Value::String(name.clone()));
+                    }
+                }
+                let mut out = vec![
+                    ("type", Value::from("object")),
+                    ("properties", Value::Object(properties)),
+                ];
+                if !required.is_empty() { out.push(("required", Value::Array(required))); }
+                out.push(("additionalProperties", Value::Bool(false)));
+                obj(out)
+            }
+            Kind::Optional(inner) => inner.json_schema(),
+            Kind::Nullable(inner) => obj(vec![(
+                "anyOf",
+                Value::Array(vec![inner.json_schema(), obj(vec![("type", Value::from("null"))])]),
+            )]),
+            Kind::Default { inner, value } => {
+                let mut out = match inner.json_schema() {
+                    Value::Object(fields) => fields,
+                    _ => Vec::new(),
+                };
+                out.push(("default".to_string(), value.clone()));
+                Value::Object(out)
+            }
+        }
+    }
+
     fn expected(&self) -> String {
         match &self.kind {
             Kind::String { .. } => "string".to_string(),
