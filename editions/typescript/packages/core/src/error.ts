@@ -37,7 +37,8 @@ export type ErrorCode =
   | "rate.limited"
   | "event.invalid"
   | "metric.invalid"
-  | "openapi.invalid";
+  | "openapi.invalid"
+  | "cors.invalid";
 
 export interface KianErrorOptions {
   cause?: unknown;
