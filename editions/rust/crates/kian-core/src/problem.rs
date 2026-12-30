@@ -49,6 +49,7 @@ pub fn error_status(code: ErrorCode) -> u16 {
         ErrorCode::RateLimited => 429,
         ErrorCode::EventInvalid => 400,
         ErrorCode::MetricInvalid => 400,
+        ErrorCode::OpenApiInvalid => 400,
     }
 }
 
