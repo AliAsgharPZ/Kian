@@ -17,6 +17,7 @@ pub mod http;
 pub mod jobs;
 pub mod log;
 pub mod metrics;
+pub mod openapi;
 pub mod problem;
 pub mod rate;
 pub mod router;
@@ -55,3 +56,7 @@ pub use problem::{
 pub use rate::{rate_limit_middleware, RateLimitDecision, RateLimitOptions, RateLimiter};
 pub use router::{Handler, Method, Middleware, Next, Request, Response, Router};
 pub use schema::{parse, validate, FieldError, FieldErrorCode, Schema, Value};
+pub use openapi::{
+    generate_openapi, openapi_json, schema_to_json_schema, OpenApiInfo, OpenApiOperation,
+    OpenApiParameter, OpenApiRequestBody, OpenApiResponse, ParameterLocation,
+};
