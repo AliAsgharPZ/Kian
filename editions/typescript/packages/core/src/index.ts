@@ -134,3 +134,10 @@ export {
   type OpenApiRequestBody,
   type OpenApiResponse,
 } from "./openapi.ts";
+export {
+  CorsPolicy,
+  corsMiddleware,
+  createCors,
+  type CorsOptions,
+  type CorsRequest,
+} from "./cors.ts";
