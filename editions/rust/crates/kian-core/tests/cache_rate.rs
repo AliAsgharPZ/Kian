@@ -614,7 +614,7 @@ fn rate_middleware_next_error_propagates_unit_consumed() {
 
 #[test]
 fn slice12_capabilities_and_error_statuses() {
-    let tail = &BUILTIN_CAPABILITIES[BUILTIN_CAPABILITIES.len() - 5..];
+    let tail = &BUILTIN_CAPABILITIES[BUILTIN_CAPABILITIES.len() - 6..BUILTIN_CAPABILITIES.len() - 1];
     assert_eq!(
         tail,
         [
