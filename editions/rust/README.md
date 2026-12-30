@@ -16,6 +16,18 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slice 16 — ETag / conditional requests (2026-12-30).**
+`etag_for(body)` / `etag_matches(if_none_match, etag)` /
+`etag_middleware(EtagOptions)` in `kian-core`: strong ETags are
+FNV-1a 64 over UTF-8 body bytes (`"<16 hex>-<byte length>"`), weak
+comparison for `if-none-match` (`W/` ignored, lists, `*`), GET 200
+responses get `etag` (+ configured `cache-control`) unless the
+handler set them, matches answer 304 with an empty body. Bad
+`cache_control` fails `etag.invalid` (400) with detail `key`;
+capability `http.etag`. ETag + 304 response are byte-identical to
+the TypeScript edition (shared golden vector). Note: the Rust
+`Method` enum has no HEAD variant, so the middleware covers GET.
+
 **Slice 15 — CORS (2026-12-30).**
 `CorsPolicy::new(CorsOptions)` / `cors_middleware(policy)` in
 `kian-core`: origin allowlist (`"*"`, `"null"`, or
