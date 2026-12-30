@@ -38,7 +38,8 @@ export type ErrorCode =
   | "event.invalid"
   | "metric.invalid"
   | "openapi.invalid"
-  | "cors.invalid";
+  | "cors.invalid"
+  | "etag.invalid";
 
 export interface KianErrorOptions {
   cause?: unknown;
