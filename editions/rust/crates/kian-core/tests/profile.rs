@@ -280,6 +280,7 @@ fn capability_4_app_builtins_shortcut_status() {
             "cors.middleware",
             "error.problem",
             "events.bus",
+            "http.etag",
             "http.server",
             "jobs.queue",
             "metrics.registry",
