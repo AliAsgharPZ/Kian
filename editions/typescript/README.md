@@ -16,6 +16,17 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slice 16 — ETag / conditional requests (2026-12-30).**
+`etagFor(body)` / `etagMatches(ifNoneMatch, etag)` /
+`etagMiddleware({cacheControl?})` in `@kian/core`: strong ETags are
+FNV-1a 64 over UTF-8 body bytes (`"<16 hex>-<byte length>"`), weak
+comparison for `if-none-match` (`W/` ignored, lists, `*`), GET/HEAD
+200 responses get `etag` (+ configured `cache-control`) unless the
+handler set them, matches answer 304 with an empty body. Bad
+`cacheControl` fails `etag.invalid` (400) with `details.key`;
+capability `http.etag`. ETag + 304 response are byte-identical to
+the Rust edition (shared golden vector).
+
 **Slice 15 — CORS (2026-12-30).**
 `createCors({origins, credentials?, methods?, allowedHeaders?,
 exposedHeaders?, maxAgeSeconds?})` / `corsMiddleware(options)` in
