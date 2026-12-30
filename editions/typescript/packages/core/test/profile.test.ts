@@ -220,6 +220,7 @@ test("capability 4. app built-ins, require shortcut, status mapping", () => {
     { name: "cors.middleware", supported: true },
     { name: "error.problem", supported: true },
     { name: "events.bus", supported: true },
+    { name: "http.etag", supported: true },
     { name: "http.server", supported: true },
     { name: "jobs.queue", supported: true },
     { name: "metrics.registry", supported: true },
