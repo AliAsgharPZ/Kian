@@ -43,6 +43,7 @@ pub enum ErrorCode {
     MetricInvalid,
     OpenApiInvalid,
     CorsInvalid,
+    EtagInvalid,
 }
 
 impl ErrorCode {
@@ -88,6 +89,7 @@ impl ErrorCode {
             ErrorCode::MetricInvalid => "metric.invalid",
             ErrorCode::OpenApiInvalid => "openapi.invalid",
             ErrorCode::CorsInvalid => "cors.invalid",
+            ErrorCode::EtagInvalid => "etag.invalid",
         }
     }
 }
