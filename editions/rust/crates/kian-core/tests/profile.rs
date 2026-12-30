@@ -277,6 +277,7 @@ fn capability_4_app_builtins_shortcut_status() {
             "auth.core",
             "cache.memory",
             "config.profiles",
+            "cors.middleware",
             "error.problem",
             "events.bus",
             "http.server",
