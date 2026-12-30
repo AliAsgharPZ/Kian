@@ -10,6 +10,7 @@ pub mod auth;
 pub mod cache;
 pub mod capability;
 pub mod config;
+pub mod cors;
 pub mod error;
 pub mod events;
 pub mod extract;
@@ -60,3 +61,4 @@ pub use openapi::{
     generate_openapi, openapi_json, schema_to_json_schema, OpenApiInfo, OpenApiOperation,
     OpenApiParameter, OpenApiRequestBody, OpenApiResponse, ParameterLocation,
 };
+pub use cors::{cors_middleware, CorsOptions, CorsPolicy};
