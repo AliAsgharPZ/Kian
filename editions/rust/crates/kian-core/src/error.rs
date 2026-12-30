@@ -41,6 +41,7 @@ pub enum ErrorCode {
     RateLimited,
     EventInvalid,
     MetricInvalid,
+    OpenApiInvalid,
 }
 
 impl ErrorCode {
@@ -84,6 +85,7 @@ impl ErrorCode {
             ErrorCode::RateLimited => "rate.limited",
             ErrorCode::EventInvalid => "event.invalid",
             ErrorCode::MetricInvalid => "metric.invalid",
+            ErrorCode::OpenApiInvalid => "openapi.invalid",
         }
     }
 }
