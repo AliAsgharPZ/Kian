@@ -16,6 +16,21 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slice 15 — CORS (2026-12-30).**
+`createCors({origins, credentials?, methods?, allowedHeaders?,
+exposedHeaders?, maxAgeSeconds?})` / `corsMiddleware(options)` in
+`@kian/core`: origin allowlist (`"*"`, `"null"`, or
+`http(s)://host[:port]`; `"*"` with credentials invalid), sorted
+methods/headers, deterministic sorted lowercase response headers,
+preflight (OPTIONS + Origin + Access-Control-Request-Method) answered
+204 with empty body, disallowed origin/method/header gets only `vary`,
+actual requests pass through with merged headers. Bad config fails
+`cors.invalid` (400) with `details.key`; capability `cors.middleware`.
+Preflight + actual headers are byte-identical to the Rust edition
+(shared golden vector). Note: router middleware runs only around a
+matched route, so register an OPTIONS route or call
+`preflightResponse()` before routing.
+
 **Slice 14 — OpenAPI generation (2026-12-30).**
 `generateOpenApi(info, operations)` / `openApiJson(info, operations)` in
 `@kian/core`: OpenAPI 3.1 document from router-style patterns
