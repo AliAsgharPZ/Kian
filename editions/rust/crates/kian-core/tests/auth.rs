@@ -1000,7 +1000,7 @@ fn middleware_and_guard_compose_through_router() {
 
 #[test]
 fn auth_capability_last_and_error_statuses() {
-    assert_eq!(BUILTIN_CAPABILITIES.last(), Some(&"auth.core"));
+    assert!(BUILTIN_CAPABILITIES.contains(&"auth.core"));
     assert!(builtin_registry().has("auth.core"));
     assert_eq!(error_status(ErrorCode::AuthInvalid), 400);
     assert_eq!(error_status(ErrorCode::AuthUnauthenticated), 401);

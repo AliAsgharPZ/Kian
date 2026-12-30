@@ -16,6 +16,38 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slice 13 — event bus + metrics (2026-12-30).**
+`new EventBus({maxListeners})` in `@kian/core`: `on`/`once` return
+subscription ids (never reused), `off(id)`, wildcard patterns
+(`user.*` matches exactly one segment), `emit(event, payload)` runs a
+registration-order snapshot sequentially, collects handler failures
+(`{delivered, failures}`; KianError code/message kept, anything else
+`handler.error`), once listeners removed before their handler runs.
+`new MetricsRegistry()`: counter/gauge/histogram with labels,
+auto-registration on first use, help set once, type/help/bucket
+conflicts rejected, deterministic `snapshot()` and Prometheus
+`prometheus()` text (HELP/TYPE, cumulative buckets incl `le="+Inf"`,
+label escaping). `metricsMiddleware(registry)` records
+`http_requests_total{method,status}` and
+`http_request_duration_seconds{method}` (thrown errors recorded with
+their mapped status, then rethrown). Codes `event.invalid` /
+`metric.invalid` (400); capabilities `events.bus`, `metrics.registry`.
+
+**Slice 12 — cache + rate limiting (2026-12-30).**
+`new MemoryCache({maxEntries, defaultTtlMs, now})`: LRU eviction
+(get/set refresh recency), per-entry TTL (explicit `ttlMs: 0` never
+expires), `remember(key, loader)` (loader errors not cached),
+`keys()` LRU→MRU, exact `stats()` (hits/misses/sets/evictions/
+expirations/deletes). `new RateLimiter({limit, windowMs, now})`:
+fixed window anchored at first consume, `check`/`peek` decisions
+`{allowed, limit, remaining, retryAfterMs, resetAtMs}`,
+`rateLimitMiddleware(limiter, {header?})` buckets by `auth.subject`
+(or a header, else `anonymous`), sets `x-ratelimit-*` headers and
+returns a 429 problem response with `retry-after` when denied.
+Codes `cache.invalid` / `rate.invalid` (400), `rate.limited` (429);
+capabilities `cache.memory`, `rate.limit`. 201 tests total
+(164 core + 37 data).
+
 **Slice 11 — authentication core (2026-12-29).**
 Three backend capabilities in `@kian/core`, zero dependencies.
 Passwords: `hashPassword(password, {iterations, salt})` is

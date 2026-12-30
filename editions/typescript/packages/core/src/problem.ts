@@ -43,6 +43,11 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   "auth.unauthenticated": 401,
   "auth.forbidden": 403,
   "auth.expired": 401,
+  "cache.invalid": 400,
+  "rate.invalid": 400,
+  "rate.limited": 429,
+  "event.invalid": 400,
+  "metric.invalid": 400,
 };
 
 export function errorStatus(code: ErrorCode): number {

@@ -92,3 +92,35 @@ export {
   type TokenClaims,
   type VerifyTokenOptions,
 } from "./auth.ts";
+export {
+  MemoryCache,
+  type CacheSetOptions,
+  type CacheStats,
+  type MemoryCacheOptions,
+} from "./cache.ts";
+export {
+  RateLimiter,
+  rateLimitMiddleware,
+  type RateLimitDecision,
+  type RateLimiterOptions,
+  type RateLimitMiddlewareOptions,
+} from "./rate.ts";
+export {
+  EventBus,
+  type EmitResult,
+  type EventBusOptions,
+  type EventFailure,
+  type EventHandler,
+} from "./events.ts";
+export {
+  DEFAULT_HISTOGRAM_BUCKETS,
+  formatMetricNumber,
+  MetricsRegistry,
+  metricsMiddleware,
+  type HistogramOptions,
+  type MetricLabels,
+  type MetricSeriesSnapshot,
+  type MetricSnapshot,
+  type MetricsMiddlewareOptions,
+  type MetricType,
+} from "./metrics.ts";

@@ -7,14 +7,18 @@
 
 pub mod app;
 pub mod auth;
+pub mod cache;
 pub mod capability;
 pub mod config;
 pub mod error;
+pub mod events;
 pub mod extract;
 pub mod http;
 pub mod jobs;
 pub mod log;
+pub mod metrics;
 pub mod problem;
+pub mod rate;
 pub mod router;
 pub mod schema;
 
@@ -26,12 +30,14 @@ pub use auth::{
     DEFAULT_PASSWORD_ITERATIONS, DEFAULT_SESSION_ABSOLUTE_TTL_SEC, DEFAULT_SESSION_TTL_SEC,
     DEFAULT_TOKEN_EXPIRES_IN_SEC,
 };
+pub use cache::{CacheStats, MemoryCache, MemoryCacheOptions};
 pub use capability::{
     builtin_registry, is_valid_capability_name, Capability, CapabilityRegistry,
     BUILTIN_CAPABILITIES,
 };
 pub use config::{AppConfig, Profile, MAX_SHUTDOWN_TIMEOUT_MS};
 pub use error::{ErrorCode, KianError, Result};
+pub use events::{EmitResult, EventBus, EventFailure};
 pub use extract::{
     extract_headers, extract_json_body, extract_json_body_with, extract_params, extract_query,
     header, query,
@@ -39,8 +45,13 @@ pub use extract::{
 pub use http::{HttpServer, ServerConfig, ServerState};
 pub use jobs::{JobContext, JobHandler, JobOptions, JobQueue, JobState, JobStatus};
 pub use log::{LogLevel, LogRecord, Logger, MemorySink, Sink, StderrSink};
+pub use metrics::{
+    metrics_middleware, BucketBound, BucketSnapshot, MetricSnapshot, MetricType, MetricsRegistry,
+    SeriesSnapshot, DEFAULT_HISTOGRAM_BUCKETS,
+};
 pub use problem::{
     error_status, generate_request_id, is_valid_request_id, problem_response, resolve_request_id,
 };
+pub use rate::{rate_limit_middleware, RateLimitDecision, RateLimitOptions, RateLimiter};
 pub use router::{Handler, Method, Middleware, Next, Request, Response, Router};
 pub use schema::{parse, validate, FieldError, FieldErrorCode, Schema, Value};

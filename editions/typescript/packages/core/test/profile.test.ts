@@ -215,10 +215,14 @@ test("capability 4. app built-ins, require shortcut, status mapping", () => {
   const app = createApp({ name: "x", profile: "production" });
   assert.deepEqual(app.capabilities.list(), [
     { name: "auth.core", supported: true },
+    { name: "cache.memory", supported: true },
     { name: "config.profiles", supported: true },
     { name: "error.problem", supported: true },
+    { name: "events.bus", supported: true },
     { name: "http.server", supported: true },
     { name: "jobs.queue", supported: true },
+    { name: "metrics.registry", supported: true },
+    { name: "rate.limit", supported: true },
     { name: "schema.validation", supported: true },
   ]);
   app.requireCapability("http.server");

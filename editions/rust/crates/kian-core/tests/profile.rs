@@ -275,10 +275,14 @@ fn capability_4_app_builtins_shortcut_status() {
         names,
         [
             "auth.core",
+            "cache.memory",
             "config.profiles",
             "error.problem",
+            "events.bus",
             "http.server",
             "jobs.queue",
+            "metrics.registry",
+            "rate.limit",
             "schema.validation"
         ]
     );

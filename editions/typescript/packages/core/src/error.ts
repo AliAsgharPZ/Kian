@@ -31,7 +31,12 @@ export type ErrorCode =
   | "auth.invalid"
   | "auth.unauthenticated"
   | "auth.forbidden"
-  | "auth.expired";
+  | "auth.expired"
+  | "cache.invalid"
+  | "rate.invalid"
+  | "rate.limited"
+  | "event.invalid"
+  | "metric.invalid";
 
 export interface KianErrorOptions {
   cause?: unknown;

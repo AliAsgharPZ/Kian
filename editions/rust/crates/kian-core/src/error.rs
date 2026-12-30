@@ -36,6 +36,11 @@ pub enum ErrorCode {
     AuthUnauthenticated,
     AuthForbidden,
     AuthExpired,
+    CacheInvalid,
+    RateInvalid,
+    RateLimited,
+    EventInvalid,
+    MetricInvalid,
 }
 
 impl ErrorCode {
@@ -74,6 +79,11 @@ impl ErrorCode {
             ErrorCode::AuthUnauthenticated => "auth.unauthenticated",
             ErrorCode::AuthForbidden => "auth.forbidden",
             ErrorCode::AuthExpired => "auth.expired",
+            ErrorCode::CacheInvalid => "cache.invalid",
+            ErrorCode::RateInvalid => "rate.invalid",
+            ErrorCode::RateLimited => "rate.limited",
+            ErrorCode::EventInvalid => "event.invalid",
+            ErrorCode::MetricInvalid => "metric.invalid",
         }
     }
 }

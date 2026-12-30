@@ -644,8 +644,8 @@ test("requireRoles construction validation and helpers", () => {
   assert.deepEqual(currentRoles(noRoles), []);
 });
 
-test("auth capability is last and error statuses map", () => {
-  assert.equal(BUILTIN_CAPABILITIES[BUILTIN_CAPABILITIES.length - 1], "auth.core");
+test("auth capability is registered and error statuses map", () => {
+  assert.ok(BUILTIN_CAPABILITIES.includes("auth.core"));
   assert.equal(errorStatus("auth.invalid"), 400);
   assert.equal(errorStatus("auth.unauthenticated"), 401);
   assert.equal(errorStatus("auth.forbidden"), 403);

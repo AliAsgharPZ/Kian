@@ -44,6 +44,11 @@ pub fn error_status(code: ErrorCode) -> u16 {
         ErrorCode::AuthUnauthenticated => 401,
         ErrorCode::AuthForbidden => 403,
         ErrorCode::AuthExpired => 401,
+        ErrorCode::CacheInvalid => 400,
+        ErrorCode::RateInvalid => 400,
+        ErrorCode::RateLimited => 429,
+        ErrorCode::EventInvalid => 400,
+        ErrorCode::MetricInvalid => 400,
     }
 }
 

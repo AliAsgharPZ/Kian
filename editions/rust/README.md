@@ -16,6 +16,34 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slice 13 — event bus + metrics (2026-12-30).**
+`EventBus` in `kian-core`: `on`/`once` return subscription ids
+(never reused), `off(id)`, wildcard patterns (`user.*` matches
+exactly one segment), `emit(event, &Value)` runs a
+registration-order snapshot, collects handler failures
+(`EmitResult {delivered, failures}`), once listeners removed before
+their handler runs, handlers run outside the lock (re-entrant
+on/off/emit safe). `MetricsRegistry`: counter/gauge/histogram with
+labels, auto-registration on first use, help set once,
+type/help/bucket conflicts rejected, deterministic `snapshot()` and
+Prometheus `prometheus()` text (HELP/TYPE, cumulative buckets incl
+`le="+Inf"`, label escaping). `metrics_middleware(Arc<...>)` records
+`http_requests_total{method,status}` and
+`http_request_duration_seconds{method}`. Codes `event.invalid` /
+`metric.invalid` (400); capabilities `events.bus`, `metrics.registry`.
+
+**Slice 12 — cache + rate limiting (2026-12-30).**
+`MemoryCache<V>`: LRU eviction (get/set refresh recency), per-entry
+TTL (explicit 0 never expires), `remember` (loader runs without the
+lock; errors not cached), `keys()` LRU→MRU, exact `stats()`.
+`RateLimiter`: fixed window anchored at first consume,
+`check`/`peek` decisions, `rate_limit_middleware` buckets by
+`auth.subject` (or a header, else `anonymous`), sets `x-ratelimit-*`
+headers and returns a 429 problem response with `retry-after` when
+denied. Codes `cache.invalid` / `rate.invalid` (400),
+`rate.limited` (429); capabilities `cache.memory`, `rate.limit`.
+228 tests total (188 core + 40 data).
+
 **Slice 11 — authentication core (2026-12-29).**
 Three backend capabilities in `kian-core`, zero crates (SHA-256,
 HMAC-SHA256, PBKDF2, base64url and the strict payload JSON parser are
