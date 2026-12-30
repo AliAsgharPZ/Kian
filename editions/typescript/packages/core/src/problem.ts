@@ -49,6 +49,7 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   "event.invalid": 400,
   "metric.invalid": 400,
   "openapi.invalid": 400,
+  "cors.invalid": 400,
 };
 
 export function errorStatus(code: ErrorCode): number {
