@@ -29,6 +29,7 @@ export const BUILTIN_CAPABILITIES: readonly string[] = [
   "rate.limit",
   "events.bus",
   "metrics.registry",
+  "openapi.document",
 ];
 
 export class CapabilityRegistry {
