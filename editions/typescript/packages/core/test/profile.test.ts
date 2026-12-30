@@ -222,6 +222,7 @@ test("capability 4. app built-ins, require shortcut, status mapping", () => {
     { name: "http.server", supported: true },
     { name: "jobs.queue", supported: true },
     { name: "metrics.registry", supported: true },
+    { name: "openapi.document", supported: true },
     { name: "rate.limit", supported: true },
     { name: "schema.validation", supported: true },
   ]);
