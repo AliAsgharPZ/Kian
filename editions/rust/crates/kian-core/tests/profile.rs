@@ -282,6 +282,7 @@ fn capability_4_app_builtins_shortcut_status() {
             "http.server",
             "jobs.queue",
             "metrics.registry",
+            "openapi.document",
             "rate.limit",
             "schema.validation"
         ]
