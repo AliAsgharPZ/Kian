@@ -141,3 +141,9 @@ export {
   type CorsOptions,
   type CorsRequest,
 } from "./cors.ts";
+export {
+  etagFor,
+  etagMatches,
+  etagMiddleware,
+  type EtagOptions,
+} from "./etag.ts";
