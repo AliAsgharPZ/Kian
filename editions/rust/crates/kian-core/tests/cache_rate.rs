@@ -614,14 +614,15 @@ fn rate_middleware_next_error_propagates_unit_consumed() {
 
 #[test]
 fn slice12_capabilities_and_error_statuses() {
-    let tail = &BUILTIN_CAPABILITIES[BUILTIN_CAPABILITIES.len() - 4..];
+    let tail = &BUILTIN_CAPABILITIES[BUILTIN_CAPABILITIES.len() - 5..];
     assert_eq!(
         tail,
         [
             "cache.memory",
             "rate.limit",
             "events.bus",
-            "metrics.registry"
+            "metrics.registry",
+            "openapi.document"
         ]
     );
     assert_eq!(BUILTIN_CAPABILITIES[5], "auth.core");
