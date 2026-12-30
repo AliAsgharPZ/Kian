@@ -16,6 +16,21 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slice 15 — CORS (2026-12-30).**
+`CorsPolicy::new(CorsOptions)` / `cors_middleware(policy)` in
+`kian-core`: origin allowlist (`"*"`, `"null"`, or
+`http(s)://host[:port]`; `"*"` with credentials invalid), sorted
+methods/headers, deterministic sorted lowercase response headers,
+preflight (OPTIONS + Origin + Access-Control-Request-Method) answered
+204 with empty body via `preflight_response(method, headers)`,
+disallowed origin/method/header gets only `vary`, actual requests
+pass through with merged headers. Bad config fails `cors.invalid`
+(400) with detail `key`; capability `cors.middleware`. Preflight +
+actual headers are byte-identical to the TypeScript edition (shared
+golden vector). Note: the Rust `Method` enum has no OPTIONS variant,
+so `cors_middleware` covers actual requests and preflights are
+answered with `preflight_response` before routing.
+
 **Slice 14 — OpenAPI generation (2026-12-30).**
 `generate_openapi(&info, &operations)` / `openapi_json(&info, &operations)`
 in `kian-core`: OpenAPI 3.1 document from router-style patterns
