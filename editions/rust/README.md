@@ -16,6 +16,20 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slice 14 — OpenAPI generation (2026-12-30).**
+`generate_openapi(&info, &operations)` / `openapi_json(&info, &operations)`
+in `kian-core`: OpenAPI 3.1 document from router-style patterns
+(`/users/:id` -> `/users/{id}`, path parameters auto-declared), slice-2
+schemas converted by `schema_to_json_schema` (object `required` excludes
+optional/default fields, `additionalProperties: false`, nullable as
+`anyOf` with `{type: "null"}`, defaults carried). Deterministic output:
+paths sorted, fixed method order, parameters/responses sorted, default
+`operationId` derived from method + path, default `200 OK` response.
+Duplicates (operation, operationId, parameter, response status),
+malformed paths/methods and request bodies on GET/HEAD fail with
+`openapi.invalid` (400); capability `openapi.document`. `openapi_json`
+output is byte-identical to the TypeScript edition (shared golden vector).
+
 **Slice 13 — event bus + metrics (2026-12-30).**
 `EventBus` in `kian-core`: `on`/`once` return subscription ids
 (never reused), `off(id)`, wildcard patterns (`user.*` matches
