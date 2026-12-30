@@ -217,6 +217,7 @@ test("capability 4. app built-ins, require shortcut, status mapping", () => {
     { name: "auth.core", supported: true },
     { name: "cache.memory", supported: true },
     { name: "config.profiles", supported: true },
+    { name: "cors.middleware", supported: true },
     { name: "error.problem", supported: true },
     { name: "events.bus", supported: true },
     { name: "http.server", supported: true },
