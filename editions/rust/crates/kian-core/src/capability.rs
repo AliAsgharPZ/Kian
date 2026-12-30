@@ -13,7 +13,7 @@ pub struct Capability {
 }
 
 /// Capabilities every App reports as supported from birth.
-pub const BUILTIN_CAPABILITIES: [&str; 11] = [
+pub const BUILTIN_CAPABILITIES: [&str; 12] = [
     "config.profiles",
     "error.problem",
     "http.server",
@@ -25,6 +25,7 @@ pub const BUILTIN_CAPABILITIES: [&str; 11] = [
     "events.bus",
     "metrics.registry",
     "openapi.document",
+    "cors.middleware",
 ];
 
 pub fn is_valid_capability_name(name: &str) -> bool {
