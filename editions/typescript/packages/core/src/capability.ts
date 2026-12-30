@@ -31,6 +31,7 @@ export const BUILTIN_CAPABILITIES: readonly string[] = [
   "metrics.registry",
   "openapi.document",
   "cors.middleware",
+  "http.etag",
 ];
 
 export class CapabilityRegistry {
