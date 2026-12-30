@@ -124,3 +124,13 @@ export {
   type MetricsMiddlewareOptions,
   type MetricType,
 } from "./metrics.ts";
+export {
+  generateOpenApi,
+  openApiJson,
+  schemaToJsonSchema,
+  type OpenApiInfo,
+  type OpenApiOperation,
+  type OpenApiParameter,
+  type OpenApiRequestBody,
+  type OpenApiResponse,
+} from "./openapi.ts";
