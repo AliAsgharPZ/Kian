@@ -809,14 +809,15 @@ fn metrics_middleware_registration_conflict_propagates() {
 
 #[test]
 fn slice13_capabilities_and_error_statuses() {
-    let tail = &BUILTIN_CAPABILITIES[BUILTIN_CAPABILITIES.len() - 4..];
+    let tail = &BUILTIN_CAPABILITIES[BUILTIN_CAPABILITIES.len() - 5..];
     assert_eq!(
         tail,
         [
             "cache.memory",
             "rate.limit",
             "events.bus",
-            "metrics.registry"
+            "metrics.registry",
+            "openapi.document"
         ]
     );
     assert!(builtin_registry().has("events.bus"));
