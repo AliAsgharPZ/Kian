@@ -12,6 +12,7 @@ pub mod capability;
 pub mod config;
 pub mod cors;
 pub mod error;
+pub mod etag;
 pub mod events;
 pub mod extract;
 pub mod http;
@@ -62,3 +63,4 @@ pub use openapi::{
     OpenApiParameter, OpenApiRequestBody, OpenApiResponse, ParameterLocation,
 };
 pub use cors::{cors_middleware, CorsOptions, CorsPolicy};
+pub use etag::{etag_for, etag_matches, etag_middleware, EtagOptions};
