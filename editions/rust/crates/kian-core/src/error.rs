@@ -44,6 +44,7 @@ pub enum ErrorCode {
     OpenApiInvalid,
     CorsInvalid,
     EtagInvalid,
+    SecurityHeadersInvalid,
 }
 
 impl ErrorCode {
@@ -90,6 +91,7 @@ impl ErrorCode {
             ErrorCode::OpenApiInvalid => "openapi.invalid",
             ErrorCode::CorsInvalid => "cors.invalid",
             ErrorCode::EtagInvalid => "etag.invalid",
+            ErrorCode::SecurityHeadersInvalid => "security_headers.invalid",
         }
     }
 }
