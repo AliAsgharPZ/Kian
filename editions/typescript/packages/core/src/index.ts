@@ -147,3 +147,8 @@ export {
   etagMiddleware,
   type EtagOptions,
 } from "./etag.ts";
+export {
+  securityHeaders,
+  securityHeadersMiddleware,
+  type SecurityHeadersOptions,
+} from "./security-headers.ts";
