@@ -281,6 +281,7 @@ fn capability_4_app_builtins_shortcut_status() {
             "error.problem",
             "events.bus",
             "http.etag",
+            "http.security_headers",
             "http.server",
             "jobs.queue",
             "metrics.registry",
