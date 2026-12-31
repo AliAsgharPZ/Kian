@@ -41,6 +41,11 @@ pub enum ErrorCode {
     RateLimited,
     EventInvalid,
     MetricInvalid,
+    CorsInvalid,
+    SecurityInvalid,
+    OpenApiInvalid,
+    UploadInvalid,
+    UploadTooLarge,
 }
 
 impl ErrorCode {
@@ -84,6 +89,11 @@ impl ErrorCode {
             ErrorCode::RateLimited => "rate.limited",
             ErrorCode::EventInvalid => "event.invalid",
             ErrorCode::MetricInvalid => "metric.invalid",
+            ErrorCode::CorsInvalid => "cors.invalid",
+            ErrorCode::SecurityInvalid => "security.invalid",
+            ErrorCode::OpenApiInvalid => "openapi.invalid",
+            ErrorCode::UploadInvalid => "upload.invalid",
+            ErrorCode::UploadTooLarge => "upload.too_large",
         }
     }
 }

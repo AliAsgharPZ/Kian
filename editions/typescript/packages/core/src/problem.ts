@@ -48,6 +48,11 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   "rate.limited": 429,
   "event.invalid": 400,
   "metric.invalid": 400,
+  "cors.invalid": 400,
+  "security.invalid": 400,
+  "openapi.invalid": 400,
+  "upload.invalid": 400,
+  "upload.too_large": 413,
 };
 
 export function errorStatus(code: ErrorCode): number {

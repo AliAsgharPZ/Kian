@@ -109,6 +109,12 @@ export class Router {
   delete(pattern: string, handler: Handler): this {
     return this.add("DELETE", pattern, handler);
   }
+  patch(pattern: string, handler: Handler): this {
+    return this.add("PATCH", pattern, handler);
+  }
+  options(pattern: string, handler: Handler): this {
+    return this.add("OPTIONS", pattern, handler);
+  }
 
   async dispatch(input: {
     method: string;

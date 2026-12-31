@@ -16,6 +16,28 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slices 14-16 — CORS + security headers, OpenAPI, multipart (2026-12-31).**
+`corsMiddleware({origins, credentials, methods, allowedHeaders,
+exposedHeaders, maxAgeSec})`: exact/wildcard origin allowlist
+(credentials + `"*"` rejected), preflight short-circuit (204 with
+allow headers, or 403 problem), actual-response headers + `Vary`
+merge. `securityHeadersMiddleware({...})`: CSP, frame options,
+referrer/permissions policies, COOP, nosniff, opt-in HSTS; each
+option individually disableable. `schemaToJsonSchema(schema)` +
+`openApiDocument({title, version, description?, routes})` /
+`openApiJson(...)`: deterministic OpenAPI 3.1 from route specs and
+slice-2 schemas (params/query/headers/body/responses, nullable as
+`anyOf`, defaults, enum). `parseMultipart(body, contentType,
+{maxParts, maxFieldBytes, maxFileBytes, maxTotalBytes})` strict
+multipart/form-data parser (fields + files with exact bytes) and
+`safeFilename(name)`. HTTP adapter now also accepts PATCH and
+OPTIONS; register an OPTIONS route for CORS preflight (middleware
+runs on matched routes). Codes `cors.invalid` / `security.invalid`
+/ `openapi.invalid` / `upload.invalid` (400), `upload.too_large`
+(413); capabilities `http.cors`, `http.security_headers`,
+`docs.openapi`, `upload.multipart`. 239 tests total
+(202 core + 37 data).
+
 **Slice 13 — event bus + metrics (2026-12-30).**
 `new EventBus({maxListeners})` in `@kian/core`: `on`/`once` return
 subscription ids (never reused), `off(id)`, wildcard patterns

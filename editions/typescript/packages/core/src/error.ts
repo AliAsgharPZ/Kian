@@ -36,7 +36,12 @@ export type ErrorCode =
   | "rate.invalid"
   | "rate.limited"
   | "event.invalid"
-  | "metric.invalid";
+  | "metric.invalid"
+  | "cors.invalid"
+  | "security.invalid"
+  | "openapi.invalid"
+  | "upload.invalid"
+  | "upload.too_large";
 
 export interface KianErrorOptions {
   cause?: unknown;

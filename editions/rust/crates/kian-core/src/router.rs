@@ -10,6 +10,9 @@ pub enum Method {
     Post,
     Put,
     Delete,
+    Patch,
+    /// CORS preflight requests dispatch as OPTIONS.
+    Options,
 }
 
 impl Method {
@@ -19,6 +22,8 @@ impl Method {
             Method::Post => "POST",
             Method::Put => "PUT",
             Method::Delete => "DELETE",
+            Method::Patch => "PATCH",
+            Method::Options => "OPTIONS",
         }
     }
 }
@@ -244,6 +249,22 @@ impl Router {
         handler: impl Fn(&Request) -> Result<Response> + Send + Sync + 'static,
     ) -> Result<&mut Self> {
         self.add(Method::Post, pattern, handler)
+    }
+
+    pub fn patch(
+        &mut self,
+        pattern: &str,
+        handler: impl Fn(&Request) -> Result<Response> + Send + Sync + 'static,
+    ) -> Result<&mut Self> {
+        self.add(Method::Patch, pattern, handler)
+    }
+
+    pub fn options(
+        &mut self,
+        pattern: &str,
+        handler: impl Fn(&Request) -> Result<Response> + Send + Sync + 'static,
+    ) -> Result<&mut Self> {
+        self.add(Method::Options, pattern, handler)
     }
 
     pub fn dispatch(&self, request: Request) -> Result<Response> {

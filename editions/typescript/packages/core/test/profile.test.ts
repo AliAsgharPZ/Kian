@@ -217,13 +217,17 @@ test("capability 4. app built-ins, require shortcut, status mapping", () => {
     { name: "auth.core", supported: true },
     { name: "cache.memory", supported: true },
     { name: "config.profiles", supported: true },
+    { name: "docs.openapi", supported: true },
     { name: "error.problem", supported: true },
     { name: "events.bus", supported: true },
+    { name: "http.cors", supported: true },
+    { name: "http.security_headers", supported: true },
     { name: "http.server", supported: true },
     { name: "jobs.queue", supported: true },
     { name: "metrics.registry", supported: true },
     { name: "rate.limit", supported: true },
     { name: "schema.validation", supported: true },
+    { name: "upload.multipart", supported: true },
   ]);
   app.requireCapability("http.server");
   assert.equal(codeOf(() => app.requireCapability("data.sql")).code, "capability.unsupported");

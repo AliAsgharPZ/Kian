@@ -104,7 +104,7 @@ pub struct FieldError {
 }
 
 #[derive(Debug, Clone)]
-enum Kind {
+pub(crate) enum Kind {
     String {
         min_length: Option<usize>,
         max_length: Option<usize>,
@@ -136,7 +136,7 @@ enum Kind {
 
 #[derive(Debug, Clone)]
 pub struct Schema {
-    kind: Kind,
+    pub(crate) kind: Kind,
 }
 
 fn schema_invalid(reason: String) -> KianError {

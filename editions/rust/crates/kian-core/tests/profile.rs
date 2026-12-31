@@ -277,13 +277,17 @@ fn capability_4_app_builtins_shortcut_status() {
             "auth.core",
             "cache.memory",
             "config.profiles",
+            "docs.openapi",
             "error.problem",
             "events.bus",
+            "http.cors",
+            "http.security_headers",
             "http.server",
             "jobs.queue",
             "metrics.registry",
             "rate.limit",
-            "schema.validation"
+            "schema.validation",
+            "upload.multipart"
         ]
     );
     app.require_capability("http.server").unwrap();

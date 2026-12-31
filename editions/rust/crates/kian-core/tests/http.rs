@@ -1,8 +1,8 @@
 #![allow(clippy::err_expect)] // App/HttpServer bind errors checked via .err()
 
 use kian_core::{
-    App, AppConfig, ErrorCode, HttpServer, KianError, LogLevel, Logger, MemorySink, Method,
-    Response, ServerConfig, ServerState,
+    cors_middleware, App, AppConfig, CorsOptions, ErrorCode, HttpServer, KianError, LogLevel,
+    Logger, MemorySink, Method, Response, ServerConfig, ServerState,
 };
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -302,12 +302,12 @@ fn unsupported_method_is_501() {
 
     let res = raw_request(
         server.port(),
-        b"PATCH /thing HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n",
+        b"TRACE /thing HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n",
     );
     assert_eq!(res.status, 501);
     assert_eq!(
         normalize_problem(&res.body),
-        "{\"type\":\"about:blank\",\"title\":\"Not Implemented\",\"status\":501,\"detail\":\"Method PATCH is not supported.\",\"code\":\"http.method_not_supported\",\"requestId\":\"req_test\"}"
+        "{\"type\":\"about:blank\",\"title\":\"Not Implemented\",\"status\":501,\"detail\":\"Method TRACE is not supported.\",\"code\":\"http.method_not_supported\",\"requestId\":\"req_test\"}"
     );
     // HEAD is 501 with the error body present on the wire (locked).
     let head = raw_request(server.port(), b"HEAD /thing HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -1386,9 +1386,9 @@ fn amendment_3_wire_order_precedence_semantic_stall_app_stop_exact_bodies() {
     // line, no waiting for the timeout (read timeout would fail).
     check(
         "unknown method stall",
-        b"PATCH /x HTTP/1.1\r\n",
+        b"TRACE /x HTTP/1.1\r\n",
         501,
-        "{\"type\":\"about:blank\",\"title\":\"Not Implemented\",\"status\":501,\"detail\":\"Method PATCH is not supported.\",\"code\":\"http.method_not_supported\",\"requestId\":\"req_test\"}",
+        "{\"type\":\"about:blank\",\"title\":\"Not Implemented\",\"status\":501,\"detail\":\"Method TRACE is not supported.\",\"code\":\"http.method_not_supported\",\"requestId\":\"req_test\"}",
     );
     check(
         "bad CL stall",
@@ -1417,10 +1417,10 @@ fn amendment_3_wire_order_precedence_semantic_stall_app_stop_exact_bodies() {
 
     // 3) Method/target outrank bad CL; first defect in wire order wins.
     check(
-        "PATCH + bad CL",
-        b"PATCH /x HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
+        "TRACE + bad CL",
+        b"TRACE /x HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
         501,
-        "{\"type\":\"about:blank\",\"title\":\"Not Implemented\",\"status\":501,\"detail\":\"Method PATCH is not supported.\",\"code\":\"http.method_not_supported\",\"requestId\":\"req_test\"}",
+        "{\"type\":\"about:blank\",\"title\":\"Not Implemented\",\"status\":501,\"detail\":\"Method TRACE is not supported.\",\"code\":\"http.method_not_supported\",\"requestId\":\"req_test\"}",
     );
     check(
         "OPTIONS * + bad CL",
@@ -1572,4 +1572,74 @@ fn stop_does_not_wait_for_half_open_connection() {
         started.elapsed()
     );
     drop(stream);
+}
+
+#[test]
+fn options_preflight_and_patch_dispatch_on_the_wire() {
+    let mut app = quiet_app();
+    app.router_mut().use_middleware(
+        cors_middleware(CorsOptions {
+            origins: vec!["https://app.example.com".to_string()],
+            methods: vec![
+                "GET".to_string(),
+                "PATCH".to_string(),
+                "OPTIONS".to_string(),
+            ],
+            allowed_headers: vec!["x-api-key".to_string()],
+            ..CorsOptions::default()
+        })
+        .expect("cors options"),
+    );
+    app.router_mut()
+        .options("/thing", |_| {
+            Ok(Response::json(200, "{\"handler\":\"options\"}"))
+        })
+        .expect("options route");
+    app.router_mut()
+        .patch("/thing", |req| {
+            Ok(Response::json(
+                200,
+                format!(
+                    "{{\"method\":\"{}\",\"body\":{}}}",
+                    req.method.as_str(),
+                    match &req.body {
+                        Some(body) => body.clone(),
+                        None => "null".to_string(),
+                    }
+                ),
+            ))
+        })
+        .expect("patch route");
+    let server = serve(app);
+
+    let preflight = raw_request(
+        server.port(),
+        b"OPTIONS /thing HTTP/1.1\r\nHost: a\r\nOrigin: https://app.example.com\r\nAccess-Control-Request-Method: PATCH\r\nAccess-Control-Request-Headers: x-api-key\r\n\r\n",
+    );
+    assert_eq!(preflight.status, 204);
+    assert_eq!(preflight.body, "");
+    assert_eq!(
+        preflight.header("access-control-allow-origin"),
+        Some("https://app.example.com")
+    );
+    assert_eq!(
+        preflight.header("access-control-allow-methods"),
+        Some("GET, PATCH, OPTIONS")
+    );
+    assert_eq!(
+        preflight.header("access-control-allow-headers"),
+        Some("x-api-key")
+    );
+    assert_eq!(
+        preflight.header("vary"),
+        Some("Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+    );
+
+    let patched = raw_request(
+        server.port(),
+        b"PATCH /thing HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\n{}",
+    );
+    assert_eq!(patched.status, 200);
+    assert_eq!(patched.body, "{\"method\":\"PATCH\",\"body\":{}}");
+    server.stop().expect("stop");
 }

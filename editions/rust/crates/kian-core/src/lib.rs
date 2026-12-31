@@ -10,6 +10,7 @@ pub mod auth;
 pub mod cache;
 pub mod capability;
 pub mod config;
+pub mod cors;
 pub mod error;
 pub mod events;
 pub mod extract;
@@ -17,6 +18,8 @@ pub mod http;
 pub mod jobs;
 pub mod log;
 pub mod metrics;
+pub mod multipart;
+pub mod openapi;
 pub mod problem;
 pub mod rate;
 pub mod router;
@@ -36,6 +39,9 @@ pub use capability::{
     BUILTIN_CAPABILITIES,
 };
 pub use config::{AppConfig, Profile, MAX_SHUTDOWN_TIMEOUT_MS};
+pub use cors::{
+    cors_middleware, security_headers_middleware, CorsOptions, HstsOptions, SecurityHeadersOptions,
+};
 pub use error::{ErrorCode, KianError, Result};
 pub use events::{EmitResult, EventBus, EventFailure};
 pub use extract::{
@@ -49,6 +55,8 @@ pub use metrics::{
     metrics_middleware, BucketBound, BucketSnapshot, MetricSnapshot, MetricType, MetricsRegistry,
     SeriesSnapshot, DEFAULT_HISTOGRAM_BUCKETS,
 };
+pub use multipart::{parse_multipart, safe_filename, Multipart, MultipartOptions, UploadedFile};
+pub use openapi::{schema_to_json_schema, OpenApiBuilder, OpenApiResponse, OpenApiRoute};
 pub use problem::{
     error_status, generate_request_id, is_valid_request_id, problem_response, resolve_request_id,
 };

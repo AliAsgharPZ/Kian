@@ -47,7 +47,14 @@ const MAX_HEADER_BYTES = 16384;
 const MAX_HEADERS = 100;
 /** Caps for maxBodyBytes / requestTimeoutMs (2^31 - 1, both editions). */
 const MAX_OPTION_VALUE = 2147483647;
-const SUPPORTED_METHODS: ReadonlySet<string> = new Set(["GET", "POST", "PUT", "DELETE"]);
+const SUPPORTED_METHODS: ReadonlySet<string> = new Set([
+  "GET",
+  "POST",
+  "PUT",
+  "DELETE",
+  "PATCH",
+  "OPTIONS",
+]);
 const KNOWN_OPTION_KEYS: readonly string[] = [
   "host",
   "port",

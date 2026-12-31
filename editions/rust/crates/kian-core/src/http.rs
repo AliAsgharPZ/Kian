@@ -485,6 +485,8 @@ fn read_request(
         "POST" => Method::Post,
         "PUT" => Method::Put,
         "DELETE" => Method::Delete,
+        "PATCH" => Method::Patch,
+        "OPTIONS" => Method::Options,
         other => {
             return Err(Flow::Respond(KianError::new(
                 ErrorCode::HttpMethodNotSupported,
@@ -772,7 +774,10 @@ fn judge_head_lines(
     if !target.starts_with('/') {
         return Err(bad_request("Request target must start with \"/\"."));
     }
-    if !matches!(method, "GET" | "POST" | "PUT" | "DELETE") {
+    if !matches!(
+        method,
+        "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "OPTIONS"
+    ) {
         return Err(Flow::Respond(KianError::new(
             ErrorCode::HttpMethodNotSupported,
             format!("Method {method} is not supported."),

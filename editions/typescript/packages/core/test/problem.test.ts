@@ -57,6 +57,11 @@ test("problem 1. status mapping is complete for every code", () => {
     "rate.limited": 429,
     "event.invalid": 400,
     "metric.invalid": 400,
+    "cors.invalid": 400,
+    "security.invalid": 400,
+    "openapi.invalid": 400,
+    "upload.invalid": 400,
+    "upload.too_large": 413,
   };
   for (const [code, status] of Object.entries(expected)) {
     assert.equal(errorStatus(code as ErrorCode), status, code);

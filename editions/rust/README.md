@@ -16,6 +16,28 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slices 14-16 — CORS + security headers, OpenAPI, multipart (2026-12-31).**
+`cors_middleware(CorsOptions)`: exact/wildcard origin allowlist
+(credentials + `"*"` rejected), preflight short-circuit (204 with
+allow headers, or 403 problem), actual-response headers + `Vary`
+merge. `security_headers_middleware(SecurityHeadersOptions)`: CSP,
+frame options, referrer/permissions policies, COOP, nosniff,
+opt-in HSTS; each option individually disableable.
+`schema_to_json_schema(&Schema)` + `OpenApiBuilder` (`route(...)`,
+`document()`, `to_json()`): deterministic OpenAPI 3.1 from route
+specs and slice-2 schemas (params/query/headers/body/responses,
+nullable as `anyOf`, defaults, enum), byte-identical JSON to the
+TypeScript edition for the contract vectors.
+`parse_multipart(body, content_type, MultipartOptions)` strict
+multipart/form-data parser (fields + files with exact bytes) and
+`safe_filename(name)`. HTTP adapter now also accepts PATCH and
+OPTIONS; register an OPTIONS route for CORS preflight (middleware
+runs on matched routes). Codes `cors.invalid` / `security.invalid`
+/ `openapi.invalid` / `upload.invalid` (400), `upload.too_large`
+(413); capabilities `http.cors`, `http.security_headers`,
+`docs.openapi`, `upload.multipart`. 252 tests total
+(212 core + 40 data).
+
 **Slice 13 — event bus + metrics (2026-12-30).**
 `EventBus` in `kian-core`: `on`/`once` return subscription ids
 (never reused), `off(id)`, wildcard patterns (`user.*` matches

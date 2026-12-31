@@ -29,6 +29,10 @@ export const BUILTIN_CAPABILITIES: readonly string[] = [
   "rate.limit",
   "events.bus",
   "metrics.registry",
+  "http.cors",
+  "http.security_headers",
+  "docs.openapi",
+  "upload.multipart",
 ];
 
 export class CapabilityRegistry {

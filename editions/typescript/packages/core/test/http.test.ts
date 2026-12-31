@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
 import {
+  corsMiddleware,
   createApp,
   jsonResponse,
   serve,
@@ -234,21 +235,27 @@ test("http 5. validation.failed -> 422; handler failure -> 500 handler.error", a
   });
 });
 
-test("http 6. PATCH raw -> 501 http.method_not_supported", async () => {
+test("http 6. TRACE and HEAD raw -> 501 http.method_not_supported", async () => {
   const app = makeApp((a) => {
     a.router.get("/x", () => jsonResponse(200, {}));
   });
   await withServer(app, {}, async (server) => {
-    const res = await rawRequest(
-      server.port,
-      "PATCH /x HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n",
-    );
-    assert.equal(res.status, 501);
-    assert.equal(res.headers.get("connection"), "close");
-    assert.equal(
-      normalizeProblem(res.body),
-      errorJson("http.method_not_supported", "Method PATCH is not supported."),
-    );
+    for (const method of ["TRACE", "HEAD"]) {
+      const res = await rawRequest(
+        server.port,
+        `${method} /x HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n`,
+      );
+      assert.equal(res.status, 501, method);
+      assert.equal(res.headers.get("connection"), "close", method);
+      assert.equal(
+        normalizeProblem(res.body),
+        errorJson(
+          "http.method_not_supported",
+          `Method ${method} is not supported.`,
+        ),
+        method,
+      );
+    }
   });
 });
 
@@ -1199,9 +1206,9 @@ test("http amendment 3: wire-order precedence, semantic stall, app stop, exact b
     // line, no waiting for the timeout (rawRequest would time out).
     await check(
       "unknown method stall",
-      "PATCH /x HTTP/1.1\r\n",
+      "TRACE /x HTTP/1.1\r\n",
       501,
-      errorJson("http.method_not_supported", "Method PATCH is not supported."),
+      errorJson("http.method_not_supported", "Method TRACE is not supported."),
     );
     await check(
       "bad CL stall",
@@ -1230,10 +1237,10 @@ test("http amendment 3: wire-order precedence, semantic stall, app stop, exact b
 
     // 3) Method/target outrank bad CL; first defect in wire order wins.
     await check(
-      "PATCH + bad CL",
-      "PATCH /x HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
+      "TRACE + bad CL",
+      "TRACE /x HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
       501,
-      errorJson("http.method_not_supported", "Method PATCH is not supported."),
+      errorJson("http.method_not_supported", "Method TRACE is not supported."),
     );
     await check(
       "OPTIONS * + bad CL",
@@ -1341,4 +1348,51 @@ test("http amendment 3: wire-order precedence, semantic stall, app stop, exact b
     stopApp.stateHistory.filter((s) => s === "stopping" || s === "stopped"),
     ["stopping", "stopped"],
   );
+});
+
+test("http wire: OPTIONS preflight via corsMiddleware 204, PATCH dispatch", async () => {
+  const app = makeApp((a) => {
+    a.router.use(
+      corsMiddleware({
+        origins: ["https://app.example.com"],
+        methods: ["GET", "PATCH", "OPTIONS"],
+        allowedHeaders: ["x-api-key"],
+      }),
+    );
+    a.router.options("/thing", () => jsonResponse(200, { handler: "options" }));
+    a.router.patch("/thing", (req) =>
+      jsonResponse(200, { method: req.method, body: req.body ?? null }),
+    );
+  });
+  await withServer(app, {}, async (server) => {
+    const preflight = await rawRequest(
+      server.port,
+      "OPTIONS /thing HTTP/1.1\r\nHost: a\r\n" +
+        "Origin: https://app.example.com\r\n" +
+        "Access-Control-Request-Method: PATCH\r\n" +
+        "Access-Control-Request-Headers: x-api-key\r\n\r\n",
+    );
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.body, "");
+    assert.equal(
+      preflight.headers.get("access-control-allow-origin"),
+      "https://app.example.com",
+    );
+    assert.equal(
+      preflight.headers.get("access-control-allow-methods"),
+      "GET, PATCH, OPTIONS",
+    );
+    assert.equal(preflight.headers.get("access-control-allow-headers"), "x-api-key");
+    assert.equal(
+      preflight.headers.get("vary"),
+      "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+    );
+
+    const patched = await rawRequest(
+      server.port,
+      "PATCH /thing HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\n{}",
+    );
+    assert.equal(patched.status, 200);
+    assert.deepEqual(JSON.parse(patched.body), { method: "PATCH", body: "{}" });
+  });
 });
