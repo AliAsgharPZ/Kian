@@ -27,6 +27,7 @@ pub const BUILTIN_CAPABILITIES: [&str; 13] = [
     "openapi.document",
     "cors.middleware",
     "http.etag",
+    "http.security_headers",
 ];
 
 pub fn is_valid_capability_name(name: &str) -> bool {
