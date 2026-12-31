@@ -51,6 +51,7 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   "openapi.invalid": 400,
   "cors.invalid": 400,
   "etag.invalid": 400,
+  "security_headers.invalid": 400,
 };
 
 export function errorStatus(code: ErrorCode): number {
