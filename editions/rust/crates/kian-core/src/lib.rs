@@ -24,6 +24,7 @@ pub mod problem;
 pub mod rate;
 pub mod router;
 pub mod schema;
+pub mod security_headers;
 
 pub use app::{App, AppState};
 pub use auth::{
@@ -64,3 +65,6 @@ pub use openapi::{
 };
 pub use cors::{cors_middleware, CorsOptions, CorsPolicy};
 pub use etag::{etag_for, etag_matches, etag_middleware, EtagOptions};
+pub use security_headers::{
+    security_headers, security_headers_middleware, HeaderOption, SecurityHeadersOptions,
+};
