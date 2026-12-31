@@ -52,6 +52,7 @@ pub fn error_status(code: ErrorCode) -> u16 {
         ErrorCode::OpenApiInvalid => 400,
         ErrorCode::CorsInvalid => 400,
         ErrorCode::EtagInvalid => 400,
+        ErrorCode::SecurityHeadersInvalid => 400,
     }
 }
 
