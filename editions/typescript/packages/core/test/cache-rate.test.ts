@@ -282,7 +282,7 @@ test("rate middleware: subject and header bucketing, invalid header", async () =
 });
 
 test("slice 12 capabilities and error statuses", () => {
-  assert.deepEqual(BUILTIN_CAPABILITIES.slice(-7, -2), [
+  assert.deepEqual(BUILTIN_CAPABILITIES.slice(-8, -3), [
     "cache.memory",
     "rate.limit",
     "events.bus",
