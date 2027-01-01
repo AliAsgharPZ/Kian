@@ -1,0 +1,24 @@
+name: kian-slice17-rust-ts
+
+on:
+  push:
+    branches: [sam/kian-slice17]
+  workflow_dispatch:
+
+jobs:
+  rust-and-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: TypeScript core tests
+        working-directory: editions/typescript/packages/core
+        run: node --test "test/*.test.ts"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust workspace tests
+        working-directory: editions/rust
+        run: cargo test --workspace
+      - name: Compare Rust vs TS golden outputs (same inputs)
+        run: python3 .github/scripts/compare_goldens.py
