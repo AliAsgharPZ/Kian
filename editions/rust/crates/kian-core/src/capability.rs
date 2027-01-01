@@ -13,7 +13,7 @@ pub struct Capability {
 }
 
 /// Capabilities every App reports as supported from birth.
-pub const BUILTIN_CAPABILITIES: [&str; 13] = [
+pub const BUILTIN_CAPABILITIES: [&str; 14] = [
     "config.profiles",
     "error.problem",
     "http.server",
