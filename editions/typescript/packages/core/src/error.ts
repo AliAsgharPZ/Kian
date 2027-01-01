@@ -41,7 +41,14 @@ export type ErrorCode =
   | "security.invalid"
   | "openapi.invalid"
   | "upload.invalid"
-  | "upload.too_large";
+  | "upload.too_large"
+  | "sse.invalid"
+  | "client.invalid"
+  | "client.failed"
+  | "client.timeout"
+  | "static.invalid"
+  | "static.not_found"
+  | "static.forbidden";
 
 export interface KianErrorOptions {
   cause?: unknown;

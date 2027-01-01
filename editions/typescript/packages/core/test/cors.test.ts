@@ -477,11 +477,14 @@ test("cors + security headers through Router dispatch", async () => {
 });
 
 test("slice 14 capabilities appended in order and error statuses", () => {
-  assert.deepEqual(BUILTIN_CAPABILITIES.slice(-4), [
+  assert.deepEqual(BUILTIN_CAPABILITIES.slice(-7), [
     "http.cors",
     "http.security_headers",
     "docs.openapi",
     "upload.multipart",
+    "realtime.sse",
+    "http.client",
+    "http.static",
   ]);
   assert.equal(errorStatus("cors.invalid"), 400);
   assert.equal(errorStatus("security.invalid"), 400);

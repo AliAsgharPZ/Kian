@@ -282,7 +282,7 @@ test("rate middleware: subject and header bucketing, invalid header", async () =
 });
 
 test("slice 12 capabilities and error statuses", () => {
-  assert.deepEqual(BUILTIN_CAPABILITIES.slice(-8), [
+  assert.deepEqual(BUILTIN_CAPABILITIES.slice(-11), [
     "cache.memory",
     "rate.limit",
     "events.bus",
@@ -291,6 +291,9 @@ test("slice 12 capabilities and error statuses", () => {
     "http.security_headers",
     "docs.openapi",
     "upload.multipart",
+    "realtime.sse",
+    "http.client",
+    "http.static",
   ]);
   assert.equal(errorStatus("cache.invalid"), 400);
   assert.equal(errorStatus("rate.invalid"), 400);

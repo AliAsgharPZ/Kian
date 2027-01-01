@@ -150,3 +150,33 @@ export {
   type MultipartOptions,
   type MultipartResult,
 } from "./multipart.ts";
+export {
+  encodeSseComment,
+  encodeSseEvent,
+  parseSse,
+  SseHub,
+  type SseEvent,
+  type SseEventInput,
+  type SseHubOptions,
+  type SseListener,
+  type SsePublishInput,
+  type SseSubscribeOptions,
+} from "./sse.ts";
+export {
+  HttpClient,
+  parseRetryAfter,
+  retryDelayMs,
+  shouldRetryStatus,
+  type ClientRequestInput,
+  type ClientResponse,
+  type ClientTransport,
+  type ClientTransportRequest,
+  type ClientTransportResponse,
+  type HttpClientOptions,
+} from "./client.ts";
+export {
+  contentTypeFor,
+  serveStatic,
+  type StaticOptions,
+  type StaticResponse,
+} from "./static.ts";

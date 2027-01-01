@@ -46,6 +46,13 @@ pub enum ErrorCode {
     OpenApiInvalid,
     UploadInvalid,
     UploadTooLarge,
+    SseInvalid,
+    ClientInvalid,
+    ClientFailed,
+    ClientTimeout,
+    StaticInvalid,
+    StaticNotFound,
+    StaticForbidden,
 }
 
 impl ErrorCode {
@@ -94,6 +101,13 @@ impl ErrorCode {
             ErrorCode::OpenApiInvalid => "openapi.invalid",
             ErrorCode::UploadInvalid => "upload.invalid",
             ErrorCode::UploadTooLarge => "upload.too_large",
+            ErrorCode::SseInvalid => "sse.invalid",
+            ErrorCode::ClientInvalid => "client.invalid",
+            ErrorCode::ClientFailed => "client.failed",
+            ErrorCode::ClientTimeout => "client.timeout",
+            ErrorCode::StaticInvalid => "static.invalid",
+            ErrorCode::StaticNotFound => "static.not_found",
+            ErrorCode::StaticForbidden => "static.forbidden",
         }
     }
 }

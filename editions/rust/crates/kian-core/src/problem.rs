@@ -54,6 +54,13 @@ pub fn error_status(code: ErrorCode) -> u16 {
         ErrorCode::OpenApiInvalid => 400,
         ErrorCode::UploadInvalid => 400,
         ErrorCode::UploadTooLarge => 413,
+        ErrorCode::SseInvalid => 400,
+        ErrorCode::ClientInvalid => 400,
+        ErrorCode::ClientFailed => 502,
+        ErrorCode::ClientTimeout => 504,
+        ErrorCode::StaticInvalid => 400,
+        ErrorCode::StaticNotFound => 404,
+        ErrorCode::StaticForbidden => 403,
     }
 }
 

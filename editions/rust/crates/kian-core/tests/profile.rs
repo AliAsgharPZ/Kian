@@ -280,12 +280,15 @@ fn capability_4_app_builtins_shortcut_status() {
             "docs.openapi",
             "error.problem",
             "events.bus",
+            "http.client",
             "http.cors",
             "http.security_headers",
             "http.server",
+            "http.static",
             "jobs.queue",
             "metrics.registry",
             "rate.limit",
+            "realtime.sse",
             "schema.validation",
             "upload.multipart"
         ]

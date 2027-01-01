@@ -251,6 +251,22 @@ impl Router {
         self.add(Method::Post, pattern, handler)
     }
 
+    pub fn put(
+        &mut self,
+        pattern: &str,
+        handler: impl Fn(&Request) -> Result<Response> + Send + Sync + 'static,
+    ) -> Result<&mut Self> {
+        self.add(Method::Put, pattern, handler)
+    }
+
+    pub fn delete(
+        &mut self,
+        pattern: &str,
+        handler: impl Fn(&Request) -> Result<Response> + Send + Sync + 'static,
+    ) -> Result<&mut Self> {
+        self.add(Method::Delete, pattern, handler)
+    }
+
     pub fn patch(
         &mut self,
         pattern: &str,

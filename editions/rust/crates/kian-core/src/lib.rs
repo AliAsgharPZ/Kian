@@ -1,6 +1,7 @@
 //! Kian kernel (Rust edition): structured errors, config profiles
 //! and capabilities, logger, app lifecycle, in-memory router, schema
-//! & validation, HTTP server adapter on `std::net`, background jobs.
+//! & validation, HTTP server adapter on `std::net`, background jobs,
+//! SSE, an HTTP client with retry, and static file serving.
 //! Zero external dependencies.
 
 #![forbid(unsafe_code)]
@@ -9,6 +10,7 @@ pub mod app;
 pub mod auth;
 pub mod cache;
 pub mod capability;
+pub mod client;
 pub mod config;
 pub mod cors;
 pub mod error;
@@ -24,6 +26,8 @@ pub mod problem;
 pub mod rate;
 pub mod router;
 pub mod schema;
+pub mod sse;
+pub mod static_files;
 
 pub use app::{App, AppState};
 pub use auth::{
@@ -37,6 +41,10 @@ pub use cache::{CacheStats, MemoryCache, MemoryCacheOptions};
 pub use capability::{
     builtin_registry, is_valid_capability_name, Capability, CapabilityRegistry,
     BUILTIN_CAPABILITIES,
+};
+pub use client::{
+    parse_retry_after, retry_delay_ms, should_retry_status, ClientRequest, ClientResponse,
+    ClientTransport, HttpClient, HttpClientOptions,
 };
 pub use config::{AppConfig, Profile, MAX_SHUTDOWN_TIMEOUT_MS};
 pub use cors::{
@@ -63,3 +71,7 @@ pub use problem::{
 pub use rate::{rate_limit_middleware, RateLimitDecision, RateLimitOptions, RateLimiter};
 pub use router::{Handler, Method, Middleware, Next, Request, Response, Router};
 pub use schema::{parse, validate, FieldError, FieldErrorCode, Schema, Value};
+pub use sse::{
+    encode_sse_comment, encode_sse_event, parse_sse, SseEvent, SseEventInput, SseHub, SseHubOptions,
+};
+pub use static_files::{content_type_for, serve_static, StaticOptions, StaticResponse};

@@ -16,6 +16,42 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slices 17-19 — SSE, HTTP client with retry, static files (2027-01-01).**
+`encode_sse_event(&SseEventInput)` / `encode_sse_comment(text)` /
+`parse_sse(input)` (BOM stripped, comments and unknown fields
+ignored, last-event-id persists, retry does not, incomplete tail
+discarded) and `SseHub` (sequence ids from 1, replay buffer with
+eviction, channel subscribers via `subscribe(last_event_id)` —
+`None` is live-only, `Some(0)` replays the whole buffer —
+`unsubscribe(id)`, idempotent `close()`).
+`HttpClient` (`new(options)` default transport,
+`with_transport(options, closure)` injected): base-URL resolution,
+header merge (request wins), retry on 408/425/429/500/502/503/504
+and transport failures for idempotent methods (or
+`retry_non_idempotent`), exponential backoff raised by
+`Retry-After` (seconds or IMF-fixdate) and capped by
+`max_delay_ms`; exhausted status returns the response, exhausted
+transport failure is `client.failed` / `client.timeout` with an
+`attempts` detail. The default transport is HTTP/1.1 over
+`std::net::TcpStream` with chunked decoding and a per-attempt
+deadline; HTTPS is `client.invalid` in this edition (documented
+limit) and an injected transport cannot be interrupted by the
+timeout. Helpers `retry_delay_ms`, `should_retry_status`,
+`parse_retry_after`, convenience `get`/`post`.
+`serve_static(root, url_path, &StaticOptions)` +
+`content_type_for(path)`: traversal/backslash/NUL/symlink-escape
+are `static.forbidden`, missing files and index-less directories
+`static.not_found`, directory index, strong FNV-1a ETag,
+`last-modified` IMF-fixdate, `cache-control`, conditional
+304 (`If-None-Match` incl. `*`/weak/list, else
+`If-Modified-Since`), single-range 206/416 (GET only, malformed
+range ignored, 304 wins). Router gained `put()`/`delete()`
+helpers. Codes `sse.invalid` / `client.invalid` /
+`static.invalid` (400), `client.failed` (502), `client.timeout`
+(504), `static.not_found` (404), `static.forbidden` (403);
+capabilities `realtime.sse`, `http.client`, `http.static`
+(17 builtins). 287 tests total (247 core + 40 data).
+
 **Slices 14-16 — CORS + security headers, OpenAPI, multipart (2026-12-31).**
 `cors_middleware(CorsOptions)`: exact/wildcard origin allowlist
 (credentials + `"*"` rejected), preflight short-circuit (204 with

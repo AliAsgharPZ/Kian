@@ -16,6 +16,36 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slices 17-19 — SSE, HTTP client, static files (2027-01-01).**
+`encodeSseEvent({data, event?, id?, retryMs?})` /
+`encodeSseComment(text)` / `parseSse(input)` (BOM stripped, comments
+and unknown fields ignored, last-event-id persists across events,
+retry per-block, incomplete tail discarded) and `new SseHub({
+replayLimit})`: sequence ids from 1, buffered replay from
+`lastEventId`, oldest evicted, listener exceptions isolated,
+idempotent `close()`. `new HttpClient({baseUrl, timeoutMs,
+maxRetries, baseDelayMs, maxDelayMs, headers, retryNonIdempotent,
+transport?})` with `request({method, url|path, headers, body})` /
+`get` / `post`: exponential backoff (`retryDelayMs`,
+`shouldRetryStatus`, `parseRetryAfter` seconds or IMF-fixdate),
+retryable statuses and transport failures retry for idempotent
+methods, exhausted status returns its response, exhausted transport
+failure throws `client.failed` / `client.timeout` with
+`details.attempts`; default transport is real node:http/node:https
+(chunked decoded, body UTF-8 lossy, per-attempt timeout also enforced
+for injected transports). `serveStatic(root, urlPath, {method,
+headers, index, maxAgeSec})` -> `{status, headers, body bytes}`:
+strict percent-decoding, traversal/backslash/NUL and symlink escape
+are `static.forbidden`, directory index, strong FNV-1a-64 ETag,
+`last-modified`, cache-control, If-None-Match / If-Modified-Since 304
+(wins over range), single byte range 206 / unsatisfiable 416 /
+malformed ignored; `contentTypeFor(path)` extension table. Codes
+`sse.invalid` / `client.invalid` / `static.invalid` (400),
+`client.failed` (502), `client.timeout` (504), `static.not_found`
+(404), `static.forbidden` (403); capabilities `realtime.sse`,
+`http.client`, `http.static` (17 builtins). 278 tests total
+(241 core + 37 data).
+
 **Slices 14-16 — CORS + security headers, OpenAPI, multipart (2026-12-31).**
 `corsMiddleware({origins, credentials, methods, allowedHeaders,
 exposedHeaders, maxAgeSec})`: exact/wildcard origin allowlist
@@ -263,7 +293,7 @@ in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host
 ```sh
 cd editions/typescript/packages/core
 npm install   # dev-only: typescript + @types/node
-npm test      # node:test, 142 tests
+npm test      # node:test, 241 tests
 npm run typecheck
 node examples/demo.ts   # 200 {"id":"42"}
 ```

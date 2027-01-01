@@ -53,6 +53,13 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   "openapi.invalid": 400,
   "upload.invalid": 400,
   "upload.too_large": 413,
+  "sse.invalid": 400,
+  "client.invalid": 400,
+  "client.failed": 502,
+  "client.timeout": 504,
+  "static.invalid": 400,
+  "static.not_found": 404,
+  "static.forbidden": 403,
 };
 
 export function errorStatus(code: ErrorCode): number {

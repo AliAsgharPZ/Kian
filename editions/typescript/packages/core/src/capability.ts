@@ -33,6 +33,9 @@ export const BUILTIN_CAPABILITIES: readonly string[] = [
   "http.security_headers",
   "docs.openapi",
   "upload.multipart",
+  "realtime.sse",
+  "http.client",
+  "http.static",
 ];
 
 export class CapabilityRegistry {
