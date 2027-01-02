@@ -53,6 +53,10 @@ pub enum ErrorCode {
     StaticInvalid,
     StaticNotFound,
     StaticForbidden,
+    I18nInvalid,
+    I18nMissing,
+    ConfigFileInvalid,
+    CliInvalid,
 }
 
 impl ErrorCode {
@@ -108,6 +112,10 @@ impl ErrorCode {
             ErrorCode::StaticInvalid => "static.invalid",
             ErrorCode::StaticNotFound => "static.not_found",
             ErrorCode::StaticForbidden => "static.forbidden",
+            ErrorCode::I18nInvalid => "i18n.invalid",
+            ErrorCode::I18nMissing => "i18n.missing",
+            ErrorCode::ConfigFileInvalid => "config.file_invalid",
+            ErrorCode::CliInvalid => "cli.invalid",
         }
     }
 }

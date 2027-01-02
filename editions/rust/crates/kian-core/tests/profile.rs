@@ -276,6 +276,8 @@ fn capability_4_app_builtins_shortcut_status() {
         [
             "auth.core",
             "cache.memory",
+            "cli.parser",
+            "config.file",
             "config.profiles",
             "docs.openapi",
             "error.problem",
@@ -285,6 +287,7 @@ fn capability_4_app_builtins_shortcut_status() {
             "http.security_headers",
             "http.server",
             "http.static",
+            "i18n.translator",
             "jobs.queue",
             "metrics.registry",
             "rate.limit",

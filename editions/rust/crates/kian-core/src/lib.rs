@@ -1,7 +1,8 @@
 //! Kian kernel (Rust edition): structured errors, config profiles
 //! and capabilities, logger, app lifecycle, in-memory router, schema
 //! & validation, HTTP server adapter on `std::net`, background jobs,
-//! SSE, an HTTP client with retry, and static file serving.
+//! SSE, an HTTP client with retry, static file serving, i18n,
+//! config files, and a CLI parser.
 //! Zero external dependencies.
 
 #![forbid(unsafe_code)]
@@ -10,13 +11,16 @@ pub mod app;
 pub mod auth;
 pub mod cache;
 pub mod capability;
+pub mod cli;
 pub mod client;
 pub mod config;
+pub mod config_file;
 pub mod cors;
 pub mod error;
 pub mod events;
 pub mod extract;
 pub mod http;
+pub mod i18n;
 pub mod jobs;
 pub mod log;
 pub mod metrics;
@@ -42,11 +46,16 @@ pub use capability::{
     builtin_registry, is_valid_capability_name, Capability, CapabilityRegistry,
     BUILTIN_CAPABILITIES,
 };
+pub use cli::{
+    format_cli_help, parse_cli, CliOption, CliOptionKind, CliPositional, CliResult, CliSpec,
+    CliValue,
+};
 pub use client::{
     parse_retry_after, retry_delay_ms, should_retry_status, ClientRequest, ClientResponse,
     ClientTransport, HttpClient, HttpClientOptions,
 };
 pub use config::{AppConfig, Profile, MAX_SHUTDOWN_TIMEOUT_MS};
+pub use config_file::{config_get, flatten_config, merge_config, parse_dotenv, parse_json_config};
 pub use cors::{
     cors_middleware, security_headers_middleware, CorsOptions, HstsOptions, SecurityHeadersOptions,
 };
@@ -57,6 +66,9 @@ pub use extract::{
     header, query,
 };
 pub use http::{HttpServer, ServerConfig, ServerState};
+pub use i18n::{
+    locale_fallback_chain, negotiate_locale, normalize_locale, MissingPolicy, Translator,
+};
 pub use jobs::{JobContext, JobHandler, JobOptions, JobQueue, JobState, JobStatus};
 pub use log::{LogLevel, LogRecord, Logger, MemorySink, Sink, StderrSink};
 pub use metrics::{

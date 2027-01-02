@@ -60,6 +60,10 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   "static.invalid": 400,
   "static.not_found": 404,
   "static.forbidden": 403,
+  "i18n.invalid": 400,
+  "i18n.missing": 404,
+  "config.file_invalid": 400,
+  "cli.invalid": 400,
 };
 
 export function errorStatus(code: ErrorCode): number {

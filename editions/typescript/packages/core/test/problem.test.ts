@@ -69,6 +69,10 @@ test("problem 1. status mapping is complete for every code", () => {
     "static.invalid": 400,
     "static.not_found": 404,
     "static.forbidden": 403,
+    "i18n.invalid": 400,
+    "i18n.missing": 404,
+    "config.file_invalid": 400,
+    "cli.invalid": 400,
   };
   for (const [code, status] of Object.entries(expected)) {
     assert.equal(errorStatus(code as ErrorCode), status, code);

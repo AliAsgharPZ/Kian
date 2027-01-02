@@ -48,7 +48,11 @@ export type ErrorCode =
   | "client.timeout"
   | "static.invalid"
   | "static.not_found"
-  | "static.forbidden";
+  | "static.forbidden"
+  | "i18n.invalid"
+  | "i18n.missing"
+  | "config.file_invalid"
+  | "cli.invalid";
 
 export interface KianErrorOptions {
   cause?: unknown;

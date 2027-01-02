@@ -36,6 +36,9 @@ export const BUILTIN_CAPABILITIES: readonly string[] = [
   "realtime.sse",
   "http.client",
   "http.static",
+  "i18n.translator",
+  "config.file",
+  "cli.parser",
 ];
 
 export class CapabilityRegistry {

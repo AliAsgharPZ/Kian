@@ -180,3 +180,28 @@ export {
   type StaticOptions,
   type StaticResponse,
 } from "./static.ts";
+export {
+  localeFallbackChain,
+  negotiateLocale,
+  normalizeLocale,
+  Translator,
+  type MissingPolicy,
+  type TranslateParams,
+  type TranslatorOptions,
+} from "./i18n.ts";
+export {
+  configGet,
+  flattenConfig,
+  mergeConfig,
+  parseDotEnv,
+  parseJsonConfig,
+} from "./configfile.ts";
+export {
+  formatCliHelp,
+  parseCli,
+  type CliOptionSpec,
+  type CliOptionType,
+  type CliPositionalSpec,
+  type CliResult,
+  type CliSpec,
+} from "./cli.ts";

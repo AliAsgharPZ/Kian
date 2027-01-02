@@ -61,6 +61,10 @@ pub fn error_status(code: ErrorCode) -> u16 {
         ErrorCode::StaticInvalid => 400,
         ErrorCode::StaticNotFound => 404,
         ErrorCode::StaticForbidden => 403,
+        ErrorCode::I18nInvalid => 400,
+        ErrorCode::I18nMissing => 404,
+        ErrorCode::ConfigFileInvalid => 400,
+        ErrorCode::CliInvalid => 400,
     }
 }
 

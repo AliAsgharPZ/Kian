@@ -16,6 +16,35 @@ The long-term goal is a Rust-native, end-to-end development ecosystem spanning U
 
 ## Status
 
+**Slices 20-22 — i18n, config files, CLI parser (2027-01-02).**
+`normalize_locale` (canonical case: language lowercase, region
+uppercase, script titlecase), `locale_fallback_chain`, and
+`negotiate_locale(header, available, default)` for
+`Accept-Language`-style headers (quality order, `q=0` never matches,
+`*` and no-match yield the default, fallback-chain exact match then
+language-prefix match). `Translator::new(default, catalogs,
+MissingPolicy::{Key, Throw})` with `t(key, params, locale)`:
+requested-locale chain then default-locale chain, `.one`/`.other`
+plural variants driven by a numeric `count` parameter, `{name}`
+interpolation with `{{`/`}}` escapes and literal missing
+placeholders; `has`/`locales`/`keys`/`default_locale`.
+`parse_dotenv` (BOM, `export`, single/double quotes with escapes,
+inline comments, duplicate keys last-wins at first position, invalid
+lines carry a `line` detail), `parse_json_config` (strict JSON,
+top-level object, duplicate keys last-wins), `merge_config` (deep
+object merge in base-then-override key order, arrays/null replace,
+inputs unmutated), `config_get` (dot path, array indices), and
+`flatten_config` (dot-path leaves, empty objects and arrays are
+leaves). `parse_cli(&CliSpec, argv)` + `format_cli_help(&spec)`:
+long/short/cluster options, `--name=value`, `--no-<name>` negation,
+`--` terminator, negative-number positionals, defaults, required,
+choices, strict decimal numbers, help/version skipping required
+checks, and deterministic exact help text (number defaults formatted
+like the TypeScript edition's `String(number)`). Codes
+`i18n.invalid` / `config.file_invalid` / `cli.invalid` (400),
+`i18n.missing` (404); capabilities `i18n.translator`, `config.file`,
+`cli.parser` (20 builtins). 324 tests total (284 core + 40 data).
+
 **Slices 17-19 — SSE, HTTP client with retry, static files (2027-01-01).**
 `encode_sse_event(&SseEventInput)` / `encode_sse_comment(text)` /
 `parse_sse(input)` (BOM stripped, comments and unknown fields

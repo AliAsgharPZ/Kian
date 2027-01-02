@@ -216,6 +216,8 @@ test("capability 4. app built-ins, require shortcut, status mapping", () => {
   assert.deepEqual(app.capabilities.list(), [
     { name: "auth.core", supported: true },
     { name: "cache.memory", supported: true },
+    { name: "cli.parser", supported: true },
+    { name: "config.file", supported: true },
     { name: "config.profiles", supported: true },
     { name: "docs.openapi", supported: true },
     { name: "error.problem", supported: true },
@@ -225,6 +227,7 @@ test("capability 4. app built-ins, require shortcut, status mapping", () => {
     { name: "http.security_headers", supported: true },
     { name: "http.server", supported: true },
     { name: "http.static", supported: true },
+    { name: "i18n.translator", supported: true },
     { name: "jobs.queue", supported: true },
     { name: "metrics.registry", supported: true },
     { name: "rate.limit", supported: true },

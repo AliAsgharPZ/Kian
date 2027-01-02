@@ -16,6 +16,26 @@ The long-term goal is a TypeScript-native, end-to-end development ecosystem span
 
 ## Status
 
+**Slices 20-22 — i18n, config files, CLI parser (2027-01-02).**
+`normalizeLocale` / `localeFallbackChain` / `negotiateLocale(header,
+available, default)` (Accept-Language q-values, wildcard, language
+prefix match) and `new Translator({defaultLocale, catalogs, missing})`:
+fallback chain lookup, `<key>.one` / `<key>.other` plurals by `count`,
+`{name}` interpolation with `{{` / `}}` escapes, missing-key policy
+(`"key"` returns the key, `"throw"` raises `i18n.missing`).
+`parseDotEnv(text)` (export prefix, single/double quotes with escapes,
+inline comments, duplicate last-wins, exact invalid-line errors),
+`parseJsonConfig(text)`, `mergeConfig(base, override)` deep merge
+(arrays/null replace), `configGet(config, "a.b.0", fallback)`,
+`flattenConfig(config)` dotted leaf pairs. `parseCli(spec, argv)`:
+long/short/cluster options, `--name=value`, `--no-<bool>`, `--`
+terminator, choices, required, variadic positionals, `--help` /
+`--version` skip required checks; `formatCliHelp(spec)` deterministic
+help text. Codes `i18n.invalid` / `config.file_invalid` / `cli.invalid`
+(400), `i18n.missing` (404); capabilities `i18n.translator`,
+`config.file`, `cli.parser` (20 builtins). 288 tests total
+(251 core + 37 data).
+
 **Slices 17-19 — SSE, HTTP client, static files (2027-01-01).**
 `encodeSseEvent({data, event?, id?, retryMs?})` /
 `encodeSseComment(text)` / `parseSse(input)` (BOM stripped, comments
@@ -293,7 +313,7 @@ in-memory router (`/users/:id` params). Zero runtime dependencies; Node LTS host
 ```sh
 cd editions/typescript/packages/core
 npm install   # dev-only: typescript + @types/node
-npm test      # node:test, 241 tests
+npm test      # node:test, 251 tests
 npm run typecheck
 node examples/demo.ts   # 200 {"id":"42"}
 ```

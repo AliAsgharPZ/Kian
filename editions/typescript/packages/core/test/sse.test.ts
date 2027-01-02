@@ -242,11 +242,14 @@ test("sse hub: validation and close", () => {
 });
 
 test("slice 17 capability appended and error status", () => {
-  assert.deepEqual(BUILTIN_CAPABILITIES.slice(-3), [
+  assert.deepEqual(BUILTIN_CAPABILITIES.slice(-6), [
     "realtime.sse",
     "http.client",
     "http.static",
+    "i18n.translator",
+    "config.file",
+    "cli.parser",
   ]);
-  assert.equal(BUILTIN_CAPABILITIES.length, 17);
+  assert.equal(BUILTIN_CAPABILITIES.length, 20);
   assert.equal(errorStatus("sse.invalid"), 400);
 });

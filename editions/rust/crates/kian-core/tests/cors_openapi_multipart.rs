@@ -1425,7 +1425,7 @@ fn safe_filename_vectors() {
 
 #[test]
 fn slices_14_16_capabilities_and_error_statuses() {
-    assert_eq!(BUILTIN_CAPABILITIES.len(), 17);
+    assert_eq!(BUILTIN_CAPABILITIES.len(), 20);
     assert_eq!(
         &BUILTIN_CAPABILITIES[10..14],
         [

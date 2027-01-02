@@ -1223,9 +1223,9 @@ fn router_put_and_delete_helpers() {
 
 #[test]
 fn slices_17_19_capabilities_and_error_statuses() {
-    assert_eq!(BUILTIN_CAPABILITIES.len(), 17);
+    assert_eq!(BUILTIN_CAPABILITIES.len(), 20);
     assert_eq!(
-        &BUILTIN_CAPABILITIES[BUILTIN_CAPABILITIES.len() - 3..],
+        &BUILTIN_CAPABILITIES[14..17],
         ["realtime.sse", "http.client", "http.static"]
     );
     let registry = builtin_registry();
